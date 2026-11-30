@@ -5,7 +5,7 @@
     "type": "object",
     "properties": {
       "jobId": { "type": "string", "description": "Unique canonical job ID (provider:slug:id)." },
-      "provider": { "type": "string", "description": "ATS provider (greenhouse, lever, ashby, smartrecruiters)." },
+      "provider": { "type": "string", "enum": ["greenhouse", "lever", "ashby", "smartrecruiters", "workable", "recruitee", "personio", "teamtailor"], "description": "ATS provider (greenhouse, lever, ashby, smartrecruiters, workable, recruitee, personio, teamtailor)." },
       "companySlug": { "type": "string", "description": "ATS company board slug." },
       "companyName": { "type": "string", "description": "Company display name." },
       "title": { "type": "string", "description": "Job title." },
@@ -15,13 +15,17 @@
       "isRemote": { "type": "boolean", "description": "Whether the role supports remote work." },
       "employmentType": { "type": ["string", "null"], "description": "Employment type (e.g. FullTime)." },
       "seniority": { "type": "string", "description": "Inferred seniority level." },
-      "salaryMin": { "type": ["number", "null"], "description": "Minimum annual salary." },
-      "salaryMax": { "type": ["number", "null"], "description": "Maximum annual salary." },
+      "salaryMin": { "type": ["number", "null"], "description": "Minimum salary (annual unless salaryPeriod says otherwise)." },
+      "salaryMax": { "type": ["number", "null"], "description": "Maximum salary (annual unless salaryPeriod says otherwise)." },
       "salaryCurrency": { "type": ["string", "null"], "description": "ISO 4217 currency code." },
+      "salaryPeriod": { "type": ["string", "null"], "enum": ["yearly", "monthly", "weekly", "daily", "hourly", null], "description": "Pay period stated by the ATS for salaryMin/salaryMax (Recruitee, Personio); null when unknown." },
       "postedAt": { "type": ["string", "null"], "description": "Publication date (YYYY-MM-DD)." },
       "jobUrl": { "type": "string", "description": "Public job posting URL." },
       "applyUrl": { "type": ["string", "null"], "description": "Direct application URL." },
-      "description": { "type": ["string", "null"], "description": "Optional plain-text job description." }
+      "description": { "type": ["string", "null"], "description": "Optional plain-text job description." },
+      "companyDomain": { "type": "string", "description": "Company domain from companyDomains that resolved to this board (only on items found via companyDomains)." },
+      "resolvedBoard": { "type": "string", "description": "Board (provider:slug) that the companyDomain resolved to (only on items found via companyDomains)." },
+      "indexUpdatedAt": { "type": "string", "description": "Search mode only: when the shared index this job came from was refreshed (ISO time). Jobs can close after this moment." }
     },
     "required": [
       "jobId",
@@ -39,6 +43,7 @@
   "views": {
     "overview": {
       "title": "Jobs Overview",
+      "description": "One row per normalized job posting: company, ATS, title, department, location, workplace type, seniority, salary range, publication date and link.",
       "transformation": {
         "fields": [
           "companyName",

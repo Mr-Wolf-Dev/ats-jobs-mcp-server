@@ -1,17 +1,25 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Mr-Wolf-Dev/ats-jobs-mcp-server",
-  "title": "Tech & Startup Jobs Scraper (ATS + MCP Server)",
-  "description": "Open roles from Greenhouse, Lever, Ashby and SmartRecruiters in one schema, plus hiring signals.",
+  "title": "ATS Jobs API: Greenhouse, Lever, Ashby, Workable ($4/1K jobs) (ATS + MCP Server)",
+  "description": "Open roles from 8 ATS (Greenhouse, Lever, Ashby, Workable...) in one schema, plus hiring signals",
   "repository": {
     "url": "https://github.com/Mr-Wolf-Dev/ats-jobs-mcp-server",
     "source": "github"
   },
-  "version": "0.1.1",
+  "version": "0.3.0",
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://mr-wolf-1--ats-jobs-mcp-server.apify.actor/mcp"
+      "url": "https://mr-wolf-1--ats-jobs-mcp-server.apify.actor/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Required: 'Bearer <your Apify API token>' (Apify Standby rejects requests without it). Create one at https://console.apify.com/settings/integrations. Runs and Pay-Per-Event charges use your Apify account.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
     }
   ]
 }

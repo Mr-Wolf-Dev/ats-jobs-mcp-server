@@ -1,8 +1,8 @@
 {
   "actorSpecification": 1,
   "name": "ats-jobs-mcp-server",
-  "title": "Tech & Startup Jobs Scraper (ATS + MCP Server)",
-  "description": "HTTP-only Apify Actor & Standby MCP Server extracting normalized tech jobs, salaries, remote roles, and B2B hiring signals from Greenhouse, Lever, Ashby, and SmartRecruiters.",
+  "title": "ATS Jobs API: Greenhouse, Lever, Ashby, Workable ($4/1K jobs)",
+  "description": "Extract normalized jobs, salaries, remote roles & B2B hiring signals from Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio & Teamtailor, by board slug or plain company domain. 256 MB HTTP-only Actor + Standby MCP Server for AI agents, n8n & Make.",
   "version": "0.1",
   "usesStandbyMode": true,
   "input": "./input_schema.json",

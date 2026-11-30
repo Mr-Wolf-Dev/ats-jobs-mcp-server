@@ -43,7 +43,12 @@ export async function runDualModeActor(options: DualModeActorOptions): Promise<v
 
   try {
     await options.runBatch();
-  } finally {
-    await Actor.exit();
+  } catch (err) {
+    // Actor.exit() would end the process with code 0 and hide the error: fail the run instead.
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`Run failed: ${message}`);
+    await Actor.fail(message);
+    return;
   }
+  await Actor.exit();
 }

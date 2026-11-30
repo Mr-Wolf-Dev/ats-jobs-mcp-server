@@ -1,22 +1,59 @@
 {
-  "title": "Tech & Startup Jobs Scraper (Greenhouse, Lever, Ashby, SmartRecruiters + MCP) Input",
+  "title": "ATS Jobs API: Greenhouse, Lever, Ashby, Workable ($4/1K jobs) (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio, Teamtailor + MCP) Input",
+  "description": "Pick public company job boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio, Teamtailor) or just company websites to auto-detect their board, optionally filter by keyword, location, department, remote and publication date, and get one normalized dataset item per job. Or switch Mode to Search to query the shared index of all known boards without any slug.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
+    "mode": {
+      "title": "Mode",
+      "type": "string",
+      "description": "boards (default): fetch the listed boards and company domains live. search: query the shared index of all known boards (no slugs needed; refreshed on a schedule, each item carries indexUpdatedAt). refresh-index: owner only, rebuilds the shared index (rejected without the owner token).",
+      "editor": "select",
+      "enum": [
+        "boards",
+        "search",
+        "refresh-index"
+      ],
+      "enumTitles": [
+        "Boards / company domains (live)",
+        "Search all indexed boards",
+        "Refresh index (owner only)"
+      ],
+      "default": "boards",
+      "sectionCaption": "Mode"
+    },
     "boards": {
       "title": "ATS Company Boards",
       "type": "array",
-      "description": "List of company boards in 'provider:slug' format (e.g. greenhouse:stripe, lever:spotify, ashby:openai, smartrecruiters:BoschGroup) or full ATS board URLs.",
+      "description": "List of company boards in 'provider:slug' format (greenhouse:stripe, lever:spotify, ashby:openai, smartrecruiters:BoschGroup, workable:huggingface, recruitee:bunq, personio:1komma5grad, teamtailor:oatly) or full ATS board URLs.",
       "editor": "stringList",
-      "prefill": ["greenhouse:stripe", "lever:spotify", "ashby:openai"],
-      "default": []
+      "prefill": [
+        "greenhouse:stripe",
+        "lever:spotify",
+        "ashby:openai"
+      ],
+      "sectionCaption": "Company boards"
+    },
+    "companyDomains": {
+      "title": "Company Domains (auto-detect ATS)",
+      "type": "array",
+      "description": "Company websites such as huggingface.co or bunq.com. For each domain the Actor guesses the board slug from the domain name and tries Greenhouse, Lever, Ashby, Workable, Recruitee, Personio, Teamtailor and SmartRecruiters in that order, using the first board with open jobs. Matches appear in each item's resolvedBoard field and in the SUMMARY record of the key-value store; companies that cannot be matched are listed there and are never charged.",
+      "editor": "stringList",
+      "prefill": [
+        "huggingface.co",
+        "bunq.com",
+        "oatly.com"
+      ],
+      "default": [],
+      "sectionCaption": "Company domains (auto-detect ATS)"
     },
     "keywords": {
       "title": "Keywords",
       "type": "array",
-      "description": "Filter jobs whose title, department, or description contains any of these keywords.",
+      "description": "Filter jobs whose title or department (and description, when Include Full Description is on) contains any of these keywords. In search mode keywords match title, department and company name, and rank the results (title hits first).",
       "editor": "stringList",
-      "default": []
+      "default": [],
+      "sectionCaption": "Filters"
     },
     "locations": {
       "title": "Locations",
@@ -32,6 +69,65 @@
       "editor": "stringList",
       "default": []
     },
+    "companies": {
+      "title": "Companies (search mode)",
+      "type": "array",
+      "description": "Search mode: company name or board slug substrings (e.g. Stripe, bunq).",
+      "editor": "stringList",
+      "default": []
+    },
+    "providers": {
+      "title": "ATS providers (search mode)",
+      "type": "array",
+      "description": "Search mode: only jobs from these ATS. Leave empty for all.",
+      "editor": "select",
+      "items": {
+        "type": "string",
+        "enum": [
+          "greenhouse",
+          "lever",
+          "ashby",
+          "smartrecruiters",
+          "workable",
+          "recruitee",
+          "personio",
+          "teamtailor"
+        ],
+        "enumTitles": [
+          "Greenhouse",
+          "Lever",
+          "Ashby",
+          "SmartRecruiters",
+          "Workable",
+          "Recruitee",
+          "Personio",
+          "Teamtailor"
+        ]
+      },
+      "default": []
+    },
+    "workplaceTypes": {
+      "title": "Workplace types (search mode)",
+      "type": "array",
+      "description": "Search mode: only these workplace types. Leave empty for all.",
+      "editor": "select",
+      "items": {
+        "type": "string",
+        "enum": [
+          "remote",
+          "hybrid",
+          "onsite",
+          "unknown"
+        ],
+        "enumTitles": [
+          "Remote",
+          "Hybrid",
+          "On-site",
+          "Unknown"
+        ]
+      },
+      "default": []
+    },
     "remoteOnly": {
       "title": "Remote Only",
       "type": "boolean",
@@ -42,13 +138,22 @@
       "title": "Posted After (YYYY-MM-DD)",
       "type": "string",
       "description": "Only include jobs published on or after this ISO date (YYYY-MM-DD).",
-      "editor": "textfield"
+      "editor": "datepicker",
+      "dateType": "absolute"
+    },
+    "postedWithinDays": {
+      "title": "Posted within days (search mode)",
+      "type": "integer",
+      "description": "Search mode: only jobs published in the last N days (1-365). Undated jobs are excluded when set.",
+      "minimum": 1,
+      "maximum": 365
     },
     "includeDescription": {
       "title": "Include Full Description",
       "type": "boolean",
-      "description": "Include plain-text job description in output (increases dataset size).",
-      "default": false
+      "description": "Include plain-text job description in output (increases dataset size). In search mode descriptions are fetched live only for the returned jobs.",
+      "default": false,
+      "sectionCaption": "Output"
     },
     "maxItems": {
       "title": "Maximum Items",
@@ -58,6 +163,84 @@
       "maximum": 2000,
       "prefill": 25,
       "default": 100
+    },
+    "refreshToken": {
+      "title": "Owner refresh token",
+      "type": "string",
+      "description": "Owner only. refresh-index runs only when this equals the Actor's INDEX_REFRESH_TOKEN secret; any other value is rejected and nothing is crawled or charged.",
+      "editor": "textfield",
+      "isSecret": true,
+      "sectionCaption": "Index refresh (owner only)"
+    },
+    "discoverSlugs": {
+      "title": "Rediscover board slugs from Common Crawl",
+      "type": "boolean",
+      "description": "Owner only. Rebuild the board directory from the Common Crawl CDX index before refreshing jobs (automatic when it is missing).",
+      "default": false
+    },
+    "cdxCollections": {
+      "title": "Common Crawl collections",
+      "type": "array",
+      "description": "Owner only. Collections to read: 'latest' or an id like CC-MAIN-2026-47; 'CC-MAIN-2025-30:lever' reads only Lever from that crawl (Lever blocks CCBot in recent crawls).",
+      "editor": "stringList",
+      "default": [
+        "latest"
+      ]
+    },
+    "seedBoards": {
+      "title": "Seed boards",
+      "type": "array",
+      "description": "Owner only. Extra boards (provider:slug or ATS URLs) added to the directory on rediscovery.",
+      "editor": "stringList",
+      "default": []
+    },
+    "skipJobRefresh": {
+      "title": "Only rebuild the board directory",
+      "type": "boolean",
+      "description": "Owner only. Rebuild the slug directory without fetching jobs.",
+      "default": false
+    },
+    "refreshSampleSize": {
+      "title": "Refresh sample size",
+      "type": "integer",
+      "description": "Owner only. Trial run on a deterministic sample of N boards: measured and reported in MANIFEST_TRIAL, never published as the live index.",
+      "minimum": 1
+    },
+    "refreshProviders": {
+      "title": "Refresh only these ATS",
+      "type": "array",
+      "description": "Owner only. Trial run limited to these ATS (never published as the live index). Leave empty for a real refresh.",
+      "editor": "select",
+      "items": {
+        "type": "string",
+        "enum": [
+          "greenhouse",
+          "lever",
+          "ashby",
+          "smartrecruiters",
+          "workable",
+          "recruitee",
+          "personio",
+          "teamtailor"
+        ]
+      },
+      "default": []
+    },
+    "refreshConcurrency": {
+      "title": "Boards in flight",
+      "type": "integer",
+      "description": "Owner only. Boards fetched in parallel (1-20).",
+      "minimum": 1,
+      "maximum": 20,
+      "default": 20
+    },
+    "refreshPerProviderConcurrency": {
+      "title": "Boards in flight per ATS",
+      "type": "integer",
+      "description": "Owner only. Parallel requests per ATS API host (1-20).",
+      "minimum": 1,
+      "maximum": 20,
+      "default": 6
     }
   }
 }

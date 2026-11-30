@@ -1,5 +1,5 @@
 {
-  "name": "Tech & Startup Jobs Scraper (Greenhouse, Lever, Ashby, SmartRecruiters + MCP) Sync",
+  "name": "ATS Jobs API: Greenhouse, Lever, Ashby, Workable ($4/1K jobs) (Greenhouse, Lever, Ashby, SmartRecruiters + MCP) Sync",
   "flow": [
     {
       "id": 1,

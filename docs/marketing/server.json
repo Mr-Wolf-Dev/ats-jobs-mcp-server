@@ -1,6 +1,6 @@
 {
   "name": "ats-jobs-mcp-server",
-  "displayName": "Tech & Startup Jobs Scraper (Greenhouse, Lever, Ashby, SmartRecruiters)",
+  "displayName": "ATS Jobs API: Greenhouse, Lever, Ashby, Workable ($4/1K jobs) (Greenhouse, Lever, Ashby, SmartRecruiters)",
   "version": "0.1.0",
   "vendor": "mrWolf",
   "description": "Streamable HTTP MCP server & Apify Actor for extracting normalized tech jobs, salaries, remote roles, and B2B hiring intent signals from Greenhouse, Lever, Ashby, and SmartRecruiters.",

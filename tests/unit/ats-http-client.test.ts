@@ -147,4 +147,40 @@ describe('AtsHttpClient', () => {
     expect(result.failedBoards).toHaveLength(1);
     expect(result.failedBoards[0]?.board).toBe('greenhouse:missing');
   });
+
+  it('paginates Lever with limit/skip so a huge board never arrives in one 35 MB response', async () => {
+    const skips: string[] = [];
+    server.use(
+      http.get('https://api.lever.co/v0/postings/bigco', ({ request }) => {
+        const url = new URL(request.url);
+        expect(url.searchParams.get('mode')).toBe('json');
+        expect(url.searchParams.get('limit')).toBe('2');
+        const skip = Number(url.searchParams.get('skip') ?? '0');
+        skips.push(String(skip));
+        const all = ['a', 'b', 'c'].map((id) => ({
+          id,
+          text: `Role ${id}`,
+          hostedUrl: `https://jobs.lever.co/bigco/${id}`,
+          createdAt: Date.UTC(2026, 10, 20),
+          categories: { location: 'Remote' },
+        }));
+        return HttpResponse.json(all.slice(skip, skip + 2));
+      }),
+    );
+    const client = new AtsHttpClient({ maxRetries: 1, retryDelayMs: 0, leverPageSize: 2 });
+    const jobs = await client.fetchBoardJobs(
+      { provider: 'lever', companySlug: 'bigco' },
+      { includeDescription: false, maxItems: 100 },
+    );
+    expect(jobs.map((j) => j.jobId)).toEqual(['lever:bigco:a', 'lever:bigco:b', 'lever:bigco:c']);
+    expect(skips).toEqual(['0', '2']);
+
+    skips.length = 0;
+    const capped = await client.fetchBoardJobs(
+      { provider: 'lever', companySlug: 'bigco' },
+      { includeDescription: false, maxItems: 2 },
+    );
+    expect(capped).toHaveLength(2);
+    expect(skips).toEqual(['0']);
+  });
 });

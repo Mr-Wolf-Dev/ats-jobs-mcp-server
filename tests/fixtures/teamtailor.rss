@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:tt="https://teamtailor.com/locations">
+  <channel>
+    <title>Oatly AB</title>
+    <description/>
+    <link>https://oatly.teamtailor.com/jobs</link>
+    <item>
+      <title>Manager, Supply Planner</title>
+      <description>&lt;p&gt;Hello, potential future Oatly employee. It’s us, the original oatmilk company that started in Sweden back 25 or so years ago and has since expanded to the U.S., where we’ve continued growing at a rate such that we need more brilliant minds to work with us to keep the momentum going and the &lt;/p&gt;</description>
+      <pubDate>Thu, 12 Nov 2026 16:11:27 +0100</pubDate>
+      <link>https://careers.oatly.com/jobs/8712818-manager-supply-planner</link>
+      <remoteStatus>fully</remoteStatus>
+      <guid>475afc42-ef72-4fdb-8c9c-1d4621bd04ab</guid>
+      <tt:locations>
+        <tt:location>
+          <tt:name>United States - Remote</tt:name>
+          <tt:address>United States</tt:address>
+          <tt:zip/>
+          <tt:city>United States</tt:city>
+          <tt:country>United States</tt:country>
+        </tt:location>
+      </tt:locations>
+      <tt:department>Supply Chain</tt:department>
+      <tt:role>Planning &amp; Scheduling</tt:role>
+    </item>
+<item>
+      <title>Global Equity and LTIP Manager at Oatly</title>
+      <description>&lt;h1&gt;Hello potential future Oatly employee&lt;/h1&gt;&lt;p&gt;It's us. The original oat drink company. At Oatly, we're on a mission to make it easier for people to eat better and live healthier lives without recklessly taxing the planet's resources. Simple as that. Across the world people’s con&lt;/p&gt;</description>
+      <pubDate>Mon, 23 Nov 2026 10:09:47 +0100</pubDate>
+      <link>https://careers.oatly.com/jobs/8779585-global-equity-and-ltip-manager-at-oatly</link>
+      <remoteStatus>onsite</remoteStatus>
+      <guid>d917488c-812f-4459-a4d2-6069c2144289</guid>
+      <tt:locations>
+        <tt:location>
+          <tt:name>Malmö HQ</tt:name>
+          <tt:address>Ångfärjekajen 8</tt:address>
+          <tt:zip>211 19</tt:zip>
+          <tt:city>Malmö</tt:city>
+          <tt:country>Sweden</tt:country>
+        </tt:location>
+      </tt:locations>
+      <tt:department>People</tt:department>
+      <tt:role>Total Reward</tt:role>
+    </item>
+  </channel>
+</rss>

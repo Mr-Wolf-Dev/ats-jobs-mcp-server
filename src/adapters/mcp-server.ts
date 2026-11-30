@@ -6,12 +6,70 @@ import { parseActorInput } from '../domain/job-schema.js';
 import type { JobSource } from '../ports/job-source.js';
 import type { BillingMeter } from '../shared/billing-meter.js';
 import { createMcpHttpServer } from '../shared/mcp-http-server.js';
-import type { AtsBillingEvent } from './apify-actor.js';
+import { collectJobs, type AtsBillingEvent, type ExtractionSummary } from './apify-actor.js';
 import { fetchAllBoards } from './ats-http-client.js';
+import { AtsProviderSchema, WorkplaceTypeSchema, type NormalizedJob } from '../domain/job-schema.js';
+import { parseSearchCriteria } from '../domain/job-index.js';
+import { materializeIndexedJobs, searchJobIndex, type JobIndexReader } from './index-search.js';
 
 export interface McpServerDependencies {
   source: JobSource;
   billing: BillingMeter<AtsBillingEvent>;
+  /** Shared job index (search_jobs_index tool, domain lookups for companyDomains). */
+  index?: JobIndexReader;
+}
+
+const MAX_INDEX_RESULTS = 25;
+
+const MAX_MCP_DOMAINS = 25;
+
+const companyDomainsParam = z
+  .array(z.string().min(1))
+  .max(MAX_MCP_DOMAINS)
+  .optional()
+  .describe(
+    'Company websites to resolve to their public ATS board automatically (e.g. ["huggingface.co", "bunq.com"]). Each domain is matched to the first supported ATS (Greenhouse, Lever, Ashby, Workable, Recruitee, Personio, Teamtailor, SmartRecruiters) whose board slug equals the domain name.',
+  );
+
+const boardsParam = z
+  .array(z.string().min(1))
+  .optional()
+  .describe(
+    'Board identifiers ("provider:slug" or ATS URLs, e.g. ["greenhouse:stripe", "ashby:openai", "workable:huggingface", "teamtailor:oatly"]). Provide boards, companyDomains, or both.',
+  );
+
+async function gatherJobs(
+  deps: McpServerDependencies,
+  raw: Record<string, unknown>,
+): Promise<{ jobs: NormalizedJob[]; summary: ExtractionSummary }> {
+  const criteria = parseActorInput(raw);
+  if (criteria.targets.length === 0 && criteria.domains.length === 0) {
+    throw new Error('Provide at least one board or one valid company domain.');
+  }
+  const jobs: NormalizedJob[] = [];
+  const summary = await collectJobs(criteria, { source: deps.source, ...(deps.index ? { index: deps.index } : {}) }, async (batch) => {
+    jobs.push(...batch);
+  });
+  // Same ordering as the board-only path: newest first across all companies.
+  jobs.sort((a, b) =>
+    a.postedAt === b.postedAt
+      ? a.jobId.localeCompare(b.jobId)
+      : a.postedAt === null
+        ? 1
+        : b.postedAt === null
+          ? -1
+          : b.postedAt.localeCompare(a.postedAt),
+  );
+  return { jobs, summary };
+}
+
+function resolutionReport(summary: ExtractionSummary): Record<string, unknown> {
+  return {
+    failedBoards: summary.failedBoards,
+    resolvedCompanies: summary.resolved,
+    unresolvedCompanies: summary.unresolved,
+    skippedCompanies: summary.skipped,
+  };
 }
 
 export function createConfiguredMcpServer(deps: McpServerDependencies): McpServer {
@@ -24,13 +82,14 @@ export function createConfiguredMcpServer(deps: McpServerDependencies): McpServe
     'search_ats_jobs',
     {
       description:
-        'Search and filter normalized tech/startup jobs across Greenhouse, Lever, Ashby, and SmartRecruiters.',
+        'Search and filter normalized jobs across Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio and Teamtailor boards, given board slugs or plain company domains.',
       inputSchema: {
-        boards: z
-          .array(z.string().min(1))
-          .min(1)
-          .describe('Board identifiers ("provider:slug" or ATS URLs, e.g. ["greenhouse:stripe", "ashby:openai"])'),
-        keywords: z.array(z.string()).optional().describe('Keywords to match in title, department, or description'),
+        boards: boardsParam,
+        companyDomains: companyDomainsParam,
+        keywords: z
+          .array(z.string())
+          .optional()
+          .describe('Keywords to match in title, department, or description'),
         locations: z.array(z.string()).optional().describe('Location substrings to match'),
         departments: z.array(z.string()).optional().describe('Department substrings to match'),
         remoteOnly: z.boolean().optional().describe('Only return remote-friendly jobs'),
@@ -41,6 +100,7 @@ export function createConfiguredMcpServer(deps: McpServerDependencies): McpServe
     },
     async ({
       boards,
+      companyDomains,
       keywords,
       locations,
       departments,
@@ -49,8 +109,9 @@ export function createConfiguredMcpServer(deps: McpServerDependencies): McpServe
       includeDescription,
       maxItems,
     }) => {
-      const criteria = parseActorInput({
-        boards,
+      const { jobs, summary } = await gatherJobs(deps, {
+        boards: boards ?? [],
+        companyDomains: companyDomains ?? [],
         keywords: keywords ?? [],
         locations: locations ?? [],
         departments: departments ?? [],
@@ -59,20 +120,17 @@ export function createConfiguredMcpServer(deps: McpServerDependencies): McpServe
         includeDescription: includeDescription ?? false,
         maxItems: maxItems ?? 50,
       });
-
-      const { jobs: rawJobs, failedBoards } = await fetchAllBoards(deps.source, criteria.targets, {
-        includeDescription: criteria.includeDescription,
-        maxItems: criteria.maxItems,
-      });
-
-      const jobs = filterAndDeduplicateJobs(rawJobs, criteria);
       await deps.billing.charge('mcp-query', 1);
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({ count: jobs.length, jobs, failedBoards }, null, 2),
+            text: JSON.stringify(
+              { count: jobs.length, jobs, ...resolutionReport(summary) },
+              null,
+              2,
+            ),
           },
         ],
       };
@@ -84,7 +142,12 @@ export function createConfiguredMcpServer(deps: McpServerDependencies): McpServe
     {
       description: 'Fetch all active normalized jobs for a single company ATS board.',
       inputSchema: {
-        board: z.string().min(1).describe('Single board ("greenhouse:stripe", "lever:spotify", or ATS URL)'),
+        board: z
+          .string()
+          .min(1)
+          .describe(
+            'Single board ("greenhouse:stripe", "lever:spotify", "workable:huggingface", "personio:1komma5grad", or ATS URL)',
+          ),
         remoteOnly: z.boolean().optional().describe('Only return remote-friendly jobs'),
         includeDescription: z.boolean().optional().describe('Include plain-text job description'),
         maxItems: z.number().int().min(1).max(500).optional().describe('Maximum jobs to return'),
@@ -121,28 +184,29 @@ export function createConfiguredMcpServer(deps: McpServerDependencies): McpServe
     'detect_hiring_signals',
     {
       description:
-        'Analyze B2B hiring intent across one or more ATS boards (remote ratio, salary transparency, breakdown by company, department, and seniority).',
+        'Analyze B2B hiring intent across ATS boards or company domains (remote ratio, salary transparency, breakdown by company, department, and seniority).',
       inputSchema: {
-        boards: z.array(z.string().min(1)).min(1).describe('ATS boards to analyze'),
-        keywords: z.array(z.string()).optional().describe('Optional role keywords (e.g. ["Head of Sales", "AI"])'),
-        postedAfter: z.string().optional().describe('Only analyze jobs posted on or after YYYY-MM-DD'),
+        boards: boardsParam,
+        companyDomains: companyDomainsParam,
+        keywords: z
+          .array(z.string())
+          .optional()
+          .describe('Optional role keywords (e.g. ["Head of Sales", "AI"])'),
+        postedAfter: z
+          .string()
+          .optional()
+          .describe('Only analyze jobs posted on or after YYYY-MM-DD'),
       },
     },
-    async ({ boards, keywords, postedAfter }) => {
-      const criteria = parseActorInput({
-        boards,
+    async ({ boards, companyDomains, keywords, postedAfter }) => {
+      const { jobs, summary } = await gatherJobs(deps, {
+        boards: boards ?? [],
+        companyDomains: companyDomains ?? [],
         keywords: keywords ?? [],
         postedAfter,
         includeDescription: false,
         maxItems: 500,
       });
-
-      const { jobs: rawJobs, failedBoards } = await fetchAllBoards(deps.source, criteria.targets, {
-        includeDescription: false,
-        maxItems: criteria.maxItems,
-      });
-
-      const jobs = filterAndDeduplicateJobs(rawJobs, criteria);
       const signals = summarizeHiringSignals(jobs);
       await deps.billing.charge('mcp-query', 1);
 
@@ -154,7 +218,86 @@ export function createConfiguredMcpServer(deps: McpServerDependencies): McpServe
               {
                 signals,
                 sampleJobs: jobs.slice(0, 10),
-                failedBoards,
+                ...resolutionReport(summary),
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'search_jobs_index',
+    {
+      description:
+        'Search open jobs across ALL boards in the shared ATS index (thousands of companies on Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio, Teamtailor) without knowing any board slug. Refreshed on a schedule: each result carries indexUpdatedAt. Ranked by keyword relevance, then recency.',
+      inputSchema: {
+        keywords: z
+          .array(z.string())
+          .optional()
+          .describe('Any keyword must appear in title, department or company name (e.g. ["rust", "platform engineer"])'),
+        companies: z.array(z.string()).optional().describe('Company name or slug substrings'),
+        locations: z
+          .array(z.string())
+          .optional()
+          .describe('Location substrings, e.g. ["Berlin", "Germany", "Remote"]'),
+        departments: z.array(z.string()).optional().describe('Department substrings'),
+        providers: z.array(AtsProviderSchema).optional().describe('Restrict to these ATS'),
+        workplaceTypes: z.array(WorkplaceTypeSchema).optional().describe('remote, hybrid, onsite, unknown'),
+        remoteOnly: z.boolean().optional().describe('Only remote-friendly jobs'),
+        postedWithinDays: z.number().int().min(1).max(365).optional().describe('Only jobs published in the last N days'),
+        includeDescription: z
+          .boolean()
+          .optional()
+          .describe('Fetch live descriptions for the returned jobs (slower; default false)'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_INDEX_RESULTS)
+          .optional()
+          .describe(`Maximum jobs to return (1-${MAX_INDEX_RESULTS}, default 10)`),
+      },
+    },
+    async ({ limit, includeDescription, ...filters }) => {
+      const criteria = parseSearchCriteria({
+        ...filters,
+        includeDescription: includeDescription ?? false,
+        maxItems: limit ?? 10,
+      });
+      const result = deps.index
+        ? await searchJobIndex(deps.index, criteria, new Date())
+        : null;
+      if (!result || result.status === 'missing') {
+        throw new Error(
+          'The shared job index has not been built yet: use search_ats_jobs with boards or companyDomains.',
+        );
+      }
+      const { items } = await materializeIndexedJobs(result.jobs, {
+        includeDescription: criteria.includeDescription,
+        indexUpdatedAt: result.indexUpdatedAt ?? '',
+        source: deps.source,
+      });
+      await deps.billing.charge('mcp-query', 1);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                count: items.length,
+                matched: result.matched,
+                jobs: items,
+                index: {
+                  version: result.indexVersion,
+                  updatedAt: result.indexUpdatedAt,
+                  ageHours: result.indexAgeHours,
+                  stale: result.stale,
+                  ...(result.warning ? { warning: result.warning } : {}),
+                },
               },
               null,
               2,

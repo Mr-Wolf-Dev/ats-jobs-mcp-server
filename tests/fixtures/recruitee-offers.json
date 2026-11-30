@@ -1,0 +1,66 @@
+{
+  "offers": [
+    {
+      "id": 2837107,
+      "guid": "33ghb",
+      "slug": "compliance-agent-legal-account-restriction-3",
+      "title": "Compliance Agent (Legal Account Restriction)",
+      "company_name": "bunq",
+      "department": "Support & Operations",
+      "location": "İstanbul, İstanbul, Türkiye",
+      "city": "İstanbul",
+      "country": "Türkiye",
+      "country_code": "TR",
+      "remote": false,
+      "hybrid": true,
+      "on_site": false,
+      "employment_type_code": "fulltime_fixed_term",
+      "experience_code": "mid_level",
+      "education_code": "professional",
+      "salary": {
+        "max": null,
+        "min": null,
+        "period": "month",
+        "currency": "EUR"
+      },
+      "published_at": "2026-11-24 10:10:44 UTC",
+      "created_at": "2026-11-23 11:26:49 UTC",
+      "careers_url": "https://careers.bunq.com/o/compliance-agent-legal-account-restriction-3",
+      "careers_apply_url": "https://careers.bunq.com/o/compliance-agent-legal-account-restriction-3/c/new",
+      "description": "<p>When a legal claim hits Eva’s money, she needs to understand what’s happening and what it means for her, quickly and clearly. As our Legal Account Restrictions Agent, you handle those cases: you ca",
+      "requirements": "<ul><li><p>You work carefully and accurately, even when the queue is busy</p></li></ul><ul><li><p>You can explain a complicated legal situation calmly",
+      "status": "published"
+    },
+    {
+      "id": 2832667,
+      "guid": "16oc8",
+      "slug": "senior-copywriter-1",
+      "title": "(Senior) Copywriter",
+      "company_name": "bunq",
+      "department": "Content & Design",
+      "location": "Amsterdam, Noord-Holland, Netherlands",
+      "city": "Amsterdam",
+      "country": "Netherlands",
+      "country_code": "NL",
+      "remote": true,
+      "hybrid": false,
+      "on_site": false,
+      "employment_type_code": "fulltime_permanent",
+      "experience_code": "experienced",
+      "education_code": "professional",
+      "salary": {
+        "min": 4000,
+        "max": 5500,
+        "period": "month",
+        "currency": "EUR"
+      },
+      "published_at": "2026-11-18 16:23:32 UTC",
+      "created_at": "2026-11-18 16:12:44 UTC",
+      "careers_url": "https://careers.bunq.com/o/senior-copywriter-1",
+      "careers_apply_url": "https://careers.bunq.com/o/senior-copywriter-1/c/new",
+      "description": "<p>At bunq, we’re on a mission to Make Life Easy for our users by creating the most user-centric banking experience out there. Every email, push notification and in-app message we send should feel lik",
+      "requirements": "<ul><li><p>Your English is fluent at a professional level, and your grammar and spelling are spotless. Native or near-native is a plus.</p></li><li><p",
+      "status": "published"
+    }
+  ]
+}

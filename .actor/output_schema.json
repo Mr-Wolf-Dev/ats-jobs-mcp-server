@@ -1,7 +1,7 @@
 {
   "actorOutputSchemaVersion": 1,
-  "title": "Tech & Startup Jobs Scraper Output",
-  "description": "Normalized job postings and hiring signals extracted from Greenhouse, Lever, Ashby, and SmartRecruiters.",
+  "title": "ATS Jobs API: Greenhouse, Lever, Ashby, Workable ($4/1K jobs) Output",
+  "description": "Normalized job postings and hiring signals extracted from Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio and Teamtailor.",
   "type": "object",
   "properties": {
     "overview": {
@@ -15,6 +15,12 @@
       "title": "Full Jobs Dataset (JSON)",
       "description": "Complete JSON dataset of normalized ATS jobs.",
       "template": "{{links.apiDefaultDatasetUrl}}/items"
+    },
+    "summary": {
+      "type": "string",
+      "title": "Company resolution summary",
+      "description": "Which ATS board each companyDomains entry resolved to (boards mode), or the index version, age and stale flag (search mode).",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUMMARY"
     }
   }
 }

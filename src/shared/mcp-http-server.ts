@@ -33,11 +33,17 @@ export function createMcpHttpServer(options: McpHttpServerOptions): Server {
       req.method === 'GET' &&
       (pathname === '/mcp/.well-known/glama.json' || pathname === '/.well-known/glama.json')
     ) {
+      const claim = process.env.GLAMA_CLAIM_TOKEN;
+      if (!claim) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Not found' }));
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
           $schema: 'https://glama.ai/mcp/schemas/connector.json',
-          claim: process.env.GLAMA_CLAIM_TOKEN ?? 'glama_claim_NiaA3-wx54lP5B6TXgL2kaH9fyQquIKv',
+          claim,
         }),
       );
       return;

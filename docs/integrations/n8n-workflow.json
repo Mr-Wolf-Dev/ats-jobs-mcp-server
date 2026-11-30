@@ -1,33 +1,76 @@
 {
-  "name": "Tech & Startup Jobs Scraper (Greenhouse, Lever, Ashby, SmartRecruiters + MCP) Daily Run",
+  "name": "ATS Jobs by Company Domain: Daily Apify Run",
   "nodes": [
     {
+      "id": "ats-schedule",
       "name": "Schedule Trigger",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [0, 0]
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      }
     },
     {
-      "name": "Run Apify Actor",
+      "id": "ats-run",
+      "name": "Run ATS Jobs Actor (Apify)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [240, 0],
+      "position": [
+        240,
+        0
+      ],
       "parameters": {
         "method": "POST",
         "url": "https://api.apify.com/v2/acts/mr.wolf~ats-jobs-mcp-server/run-sync-get-dataset-items",
-        "sendQuery": true,
-        "queryParameters": {
-          "parameters": [
-            {
-              "name": "token",
-              "value": "={{ $env.APIFY_TOKEN }}"
-            }
-          ]
-        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "{\n  \"query\": \"\",\n  \"maxItems\": 25\n}"
-      }
+        "jsonBody": "{\n  \"companyDomains\": [\n    \"huggingface.co\",\n    \"bunq.com\",\n    \"oatly.com\"\n  ],\n  \"keywords\": [\n    \"Engineer\"\n  ],\n  \"maxItems\": 25\n}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Apify API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     }
-  ]
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Run ATS Jobs Actor (Apify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
 }

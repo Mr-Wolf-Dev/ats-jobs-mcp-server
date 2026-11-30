@@ -155,7 +155,7 @@ export function extractSalaryFromText(text: string): {
   return { salaryMin: null, salaryMax: null, salaryCurrency: null };
 }
 
-function formatCompanySlug(slug: string): string {
+export function formatCompanySlug(slug: string): string {
   return slug
     .split(/[-_]+/)
     .filter(Boolean)

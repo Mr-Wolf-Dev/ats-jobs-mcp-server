@@ -8,7 +8,7 @@ Guida rapida per configurare **Publication**, **Icona**, **256 MB RAM** e **Pay-
 
 - **Title (SEO):**
   ```text
-  Tech & Startup Jobs Scraper (Greenhouse, Lever, Ashby, SmartRecruiters + MCP)
+  ATS Jobs API: Greenhouse, Lever, Ashby, Workable ($4/1K jobs) (Greenhouse, Lever, Ashby, SmartRecruiters + MCP)
   ```
 - **Short description:**
   ```text

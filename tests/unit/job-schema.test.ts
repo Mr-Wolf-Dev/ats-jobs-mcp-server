@@ -76,3 +76,65 @@ describe('parseActorInput', () => {
     expect(() => parseActorInput({ maxItems: 2001 })).toThrow();
   });
 });
+
+describe('parseBoardTarget (Workable, Recruitee, Personio, Teamtailor)', () => {
+  it('parses provider:slug for the new providers', () => {
+    expect(parseBoardTarget('workable:huggingface')).toEqual({
+      provider: 'workable',
+      companySlug: 'huggingface',
+    });
+    expect(parseBoardTarget('recruitee:bunq')).toEqual({ provider: 'recruitee', companySlug: 'bunq' });
+    expect(parseBoardTarget('personio:1komma5grad')).toEqual({
+      provider: 'personio',
+      companySlug: '1komma5grad',
+    });
+    expect(parseBoardTarget('teamtailor:oatly')).toEqual({ provider: 'teamtailor', companySlug: 'oatly' });
+  });
+
+  it('parses public board URLs of the new providers', () => {
+    expect(parseBoardTarget('https://apply.workable.com/huggingface/')).toEqual({
+      provider: 'workable',
+      companySlug: 'huggingface',
+    });
+    expect(parseBoardTarget('https://bunq.recruitee.com/o/some-job')).toEqual({
+      provider: 'recruitee',
+      companySlug: 'bunq',
+    });
+    expect(parseBoardTarget('https://1komma5grad.jobs.personio.de/job/2712319')).toEqual({
+      provider: 'personio',
+      companySlug: '1komma5grad',
+    });
+    expect(parseBoardTarget('https://personio.jobs.personio.com/')).toEqual({
+      provider: 'personio',
+      companySlug: 'personio',
+    });
+    expect(parseBoardTarget('https://oatly.teamtailor.com/jobs')).toEqual({
+      provider: 'teamtailor',
+      companySlug: 'oatly',
+    });
+  });
+
+  it('rejects Workable non-board paths and hostname-unsafe subdomain slugs', () => {
+    expect(() => parseBoardTarget('https://apply.workable.com/j/81B46579FE')).toThrow();
+    expect(() => parseBoardTarget('recruitee:bad_slug.com')).toThrow();
+    expect(() => parseBoardTarget('teamtailor:a.b')).toThrow();
+  });
+});
+
+describe('parseActorInput companyDomains', () => {
+  it('normalizes and deduplicates domains and keeps invalid ones aside', () => {
+    const parsed = parseActorInput({
+      companyDomains: ['stripe.com', 'https://www.stripe.com/jobs', 'Bunq.com', 'not a domain'],
+    });
+
+    expect(parsed.domains).toEqual(['stripe.com', 'bunq.com']);
+    expect(parsed.invalidDomains).toEqual(['not a domain']);
+    expect(parsed.targets).toEqual([]);
+  });
+
+  it('defaults to no domains', () => {
+    const parsed = parseActorInput({ boards: ['greenhouse:stripe'] });
+    expect(parsed.domains).toEqual([]);
+    expect(parsed.invalidDomains).toEqual([]);
+  });
+});
