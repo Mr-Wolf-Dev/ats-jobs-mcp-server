@@ -1,0 +1,964 @@
+{
+  "name": "B2B Hiring Intent to Domain Enrichment & Lead Scoring Pipeline",
+  "nodes": [
+    {
+      "id": "sticky-overview",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -760,
+        -360
+      ],
+      "parameters": {
+        "content": "## B2B Hiring Intent -> Domain Enrichment & Lead Scoring\n\nFinds companies that are hiring right now, checks whether their domain is reachable by email, scores each one 0-100 and routes it to sales.\n\n1. **Fetch live jobs** from public ATS boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio, Teamtailor) with the Apify Actor `mr.wolf/ats-jobs-mcp-server`. You pass company websites (`companyDomains`) and/or exact boards.\n2. **Stop early** if no jobs come back (error or empty run) and post a short notice.\n3. **Group by company domain** and keep companies with enough open roles.\n4. **Enrich all domains in one batch** with `mr.wolf/domain-intel-mcp-server`: MX/SPF/DMARC deliverability score, mail provider, public emails, tech stack.\n5. **Score by domain** and route: hot leads to Slack + a CRM sheet, the rest to a nurture sheet.\n\nRuns daily at 08:00. Typical cost: about $0.004 per job returned + $0.0025 per enriched domain (Apify pay-per-event, free plan prices).",
+        "height": 520,
+        "width": 620
+      }
+    },
+    {
+      "id": "sticky-prereq",
+      "name": "Sticky Note - Prerequisites",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -760,
+        200
+      ],
+      "parameters": {
+        "content": "## Prerequisites\n\n- An **Apify account** (free plan works) and its API token: Apify Console -> Settings -> API & Integrations.\n- A **Slack** workspace and channel (e.g. `#sales-leads`).\n- A **Google Sheet** with two tabs, `HotLeads` and `NurtureLeads`, whose first row has the column names used in nodes 10b/10c (companyName, domain, leadScore, ...).",
+        "height": 300,
+        "width": 300,
+        "color": "5"
+      }
+    },
+    {
+      "id": "sticky-credentials",
+      "name": "Sticky Note - Credentials",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -440,
+        200
+      ],
+      "parameters": {
+        "content": "## Credentials setup\n\n1. **Apify API** (used by nodes 2 and 7): create a credential of type **Header Auth**, Name `Authorization`, Value `Bearer <your Apify token>`. No token in URLs or environment variables.\n2. **Slack** (nodes 3b, 10a): Slack API credential, then pick your channel.\n3. **Google Sheets** (nodes 10b, 10c): Google Sheets OAuth2, then pick the spreadsheet from the list (or paste its URL).",
+        "height": 300,
+        "width": 300,
+        "color": "5"
+      }
+    },
+    {
+      "id": "sticky-customise",
+      "name": "Sticky Note - Customise",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -120,
+        -360
+      ],
+      "parameters": {
+        "content": "## How to customise\n\nEverything lives in node **1**:\n- `companyDomains`: company websites to watch (up to 25 per run). Easiest input.\n- `boards` + `boardDomains`: exact boards such as `greenhouse:stripe` and the domain each belongs to.\n- `keywords`: e.g. `[\"Account Executive\", \"DevOps\"]` to score only relevant roles.\n- `minHiringRoles`, `hotLeadThreshold`, `maxJobs`.\n\nChange the scoring weights in node 8 and the schedule in the trigger.",
+        "height": 300,
+        "width": 420
+      }
+    },
+    {
+      "id": "sticky-domains",
+      "name": "Sticky Note - Domain Matching Limits",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        320,
+        -360
+      ],
+      "parameters": {
+        "content": "## Where the company domain comes from (and its limits)\n\nThe workflow **never guesses** a domain from the company name.\n- Jobs from `companyDomains` carry `companyDomain` and `resolvedBoard`, set by the ATS Actor.\n- Jobs from `boards` use your `boardDomains` map; boards missing from the map are skipped and counted in `unmappedJobs`.\n\n**Limit:** `companyDomains` finds the board by guessing the slug from the domain. It misses boards whose slug differs from the domain or that live only on a custom careers site, and it can match a namesake. If a company looks wrong, pass its exact board in `boards` and add it to `boardDomains`.",
+        "height": 300,
+        "width": 460,
+        "color": "3"
+      }
+    },
+    {
+      "id": "sticky-scoring",
+      "name": "Sticky Note - Scoring",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1340,
+        -360
+      ],
+      "parameters": {
+        "content": "## Lead scoring & routing (node 8)\n\nEnrichment is joined to companies **by domain**, not by position, so a failed or reordered domain cannot shift scores to the wrong company.\n\n- **+40** >= 5 open roles (**+25** for 3-4)\n- **+20** engineering or remote roles open\n- **+25** deliverability score >= 80 (valid MX, SPF, DMARC)\n- **+15** public emails or a detected tech stack\n\nScore >= `hotLeadThreshold` (default 70): Slack alert + `HotLeads`. Otherwise `NurtureLeads`.",
+        "height": 300,
+        "width": 520
+      }
+    },
+    {
+      "id": "sticky-errors",
+      "name": "Sticky Note - Error Handling",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        600,
+        460
+      ],
+      "parameters": {
+        "content": "## Error handling\n\nBoth Apify calls retry 3 times (5 s apart) and continue on error, so a failed run never stops the workflow. If the jobs call fails or returns nothing, node 3 routes to a Slack notice instead. If enrichment fails, companies are still scored and marked `enrichmentStatus: not enriched`.",
+        "height": 200,
+        "width": 460,
+        "color": "2"
+      }
+    },
+    {
+      "id": "node-schedule",
+      "name": "Daily Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -120,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-config",
+      "name": "1. Configure Target Companies & Thresholds",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        100,
+        200
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-domains",
+              "name": "companyDomains",
+              "value": "={{ [\"huggingface.co\", \"bunq.com\", \"oatly.com\", \"channable.com\"] }}",
+              "type": "array"
+            },
+            {
+              "id": "cfg-boards",
+              "name": "boards",
+              "value": "={{ [\"greenhouse:stripe\", \"ashby:openai\"] }}",
+              "type": "array"
+            },
+            {
+              "id": "cfg-board-domains",
+              "name": "boardDomains",
+              "value": "={{ { \"greenhouse:stripe\": \"stripe.com\", \"ashby:openai\": \"openai.com\" } }}",
+              "type": "object"
+            },
+            {
+              "id": "cfg-keywords",
+              "name": "keywords",
+              "value": "={{ [] }}",
+              "type": "array"
+            },
+            {
+              "id": "cfg-max",
+              "name": "maxJobs",
+              "value": 300,
+              "type": "number"
+            },
+            {
+              "id": "cfg-min",
+              "name": "minHiringRoles",
+              "value": 3,
+              "type": "number"
+            },
+            {
+              "id": "cfg-hot",
+              "name": "hotLeadThreshold",
+              "value": 70,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-ats",
+      "name": "2. Fetch Live ATS Jobs (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        320,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/mr.wolf~ats-jobs-mcp-server/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ companyDomains: $json.companyDomains, boards: $json.boards, keywords: $json.keywords, maxItems: $json.maxJobs }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Apify API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "node-if-jobs",
+      "name": "3. Any Jobs Returned?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        540,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-node-if-jobs",
+              "leftValue": "={{ $json.jobId }}",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-slack-none",
+      "name": "3b. Notify: No Jobs Found",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        760,
+        400
+      ],
+      "executeOnce": true,
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "sales-leads",
+          "mode": "name"
+        },
+        "text": "=Hiring intent pipeline: no jobs returned today. {{ $json.error ? 'Apify error: ' + ($json.error.message || JSON.stringify($json.error)) : 'Check companyDomains/boards and keywords in node 1.' }}",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "id": "node-group",
+      "name": "4. Group Jobs by Company Domain",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// One item per company. The domain comes from the ATS output, never from a guess:\n// - jobs found via `companyDomains` carry `companyDomain` and `resolvedBoard` (set by the Actor);\n// - jobs found via `boards` use the explicit `boardDomains` map from node 1 (\"provider:slug\" -> domain).\n// Jobs with no known domain are counted in `unmappedJobs` and skipped (no \"<name>.com\" guessing).\nconst cfg = $('1. Configure Target Companies & Thresholds').first().json;\nconst boardDomains = cfg.boardDomains || {};\nconst norm = (d) => String(d || '').trim().toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/\\/.*$/, '');\nconst byDomain = new Map();\nlet unmappedJobs = 0;\n\nfor (const { json: job } of $input.all()) {\n  const board = job.resolvedBoard || (job.provider && job.companySlug ? `${job.provider}:${job.companySlug}` : null);\n  const domain = norm(job.companyDomain || (board ? boardDomains[board] : ''));\n  if (!domain) { unmappedJobs += 1; continue; }\n  if (!byDomain.has(domain)) {\n    byDomain.set(domain, { domain, companyName: job.companyName || domain, resolvedBoard: board || '',\n      totalRoles: 0, remoteRoles: 0, engineeringRoles: 0, sampleTitles: [] });\n  }\n  const c = byDomain.get(domain);\n  c.totalRoles += 1;\n  if (job.isRemote) c.remoteRoles += 1;\n  if (/engineer|developer|data|\\bai\\b|\\bml\\b|devops|sre/i.test(job.title || '')) c.engineeringRoles += 1;\n  if (c.sampleTitles.length < 3 && job.title) c.sampleTitles.push(job.title);\n}\n\nreturn [...byDomain.values()].map((c) => ({\n  json: { ...c, minHiringRoles: cfg.minHiringRoles ?? 3, unmappedJobs },\n}));"
+      }
+    },
+    {
+      "id": "node-if-hiring",
+      "name": "5. Active Hiring Signal?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        980,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-node-if-hiring",
+              "leftValue": "={{ $json.totalRoles }}",
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              },
+              "rightValue": "={{ $json.minHiringRoles }}"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-skip",
+      "name": "5b. Below Hiring Threshold (skip)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        400
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "node-batch",
+      "name": "6. Collect Domains for One Batch Call",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Run once for all items: one Apify run for every domain is cheaper and faster than one run per company.\nconst companies = $input.all().map((i) => i.json);\nreturn [{ json: { domains: companies.map((c) => c.domain), companies } }];"
+      }
+    },
+    {
+      "id": "node-domain-intel",
+      "name": "7. Enrich Domains: DNS, Email & Tech Stack (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1420,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/mr.wolf~domain-intel-mcp-server/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domains: $json.domains, includeDns: true, includeHtmlAnalysis: true, maxItems: $json.domains.length }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Apify API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "node-score",
+      "name": "8. Compute Lead Score by Domain (0-100)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Match enrichment results to companies BY DOMAIN (never by array position):\n// the Actor may return domains in a different order, drop one that failed, or return an error item.\nconst norm = (d) => String(d || '').trim().toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/\\/.*$/, '');\nconst cfg = $('1. Configure Target Companies & Thresholds').first().json;\nconst hotThreshold = cfg.hotLeadThreshold ?? 70;\nconst companies = $('6. Collect Domains for One Batch Call').first().json.companies || [];\n\nconst enrichedByDomain = new Map();\nfor (const { json: d } of $input.all()) {\n  if (d && d.domain) enrichedByDomain.set(norm(d.domain), d);\n}\n\nreturn companies.map((c) => {\n  const d = enrichedByDomain.get(norm(c.domain));\n  const dns = (d && d.dns) || {};\n  const emails = (d && d.emails) || [];\n  const tech = (d && d.techStack) || [];\n  let score = 0;\n  if (c.totalRoles >= 5) score += 40; else if (c.totalRoles >= 3) score += 25;\n  if (c.engineeringRoles > 0 || c.remoteRoles > 0) score += 20;\n  if ((dns.deliverabilityScore || 0) >= 80) score += 25;\n  if (emails.length > 0 || tech.length > 0) score += 15;\n  return {\n    json: {\n      companyName: c.companyName,\n      domain: c.domain,\n      leadScore: score,\n      hotLeadThreshold: hotThreshold,\n      totalRoles: c.totalRoles,\n      engineeringRoles: c.engineeringRoles,\n      remoteRoles: c.remoteRoles,\n      sampleTitles: c.sampleTitles.join(', '),\n      resolvedBoard: c.resolvedBoard,\n      deliverabilityScore: dns.deliverabilityScore ?? 0,\n      emailProvider: dns.emailProvider || '',\n      emails: emails.join(', '),\n      technologies: tech.slice(0, 6).join(', '),\n      enrichmentStatus: d ? 'ok' : 'not enriched (Actor error or domain skipped)',\n      evaluatedAt: new Date().toISOString(),\n    },\n  };\n});"
+      }
+    },
+    {
+      "id": "node-if-hot",
+      "name": "9. Hot Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1860,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-node-if-hot",
+              "leftValue": "={{ $json.leadScore }}",
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              },
+              "rightValue": "={{ $json.hotLeadThreshold }}"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-slack",
+      "name": "10a. Alert Sales Slack Channel",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        2100,
+        40
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "sales-leads",
+          "mode": "name"
+        },
+        "text": "=*Hot B2B lead:* {{ $json.companyName }} ({{ $json.domain }})\n- *Score:* {{ $json.leadScore }}/100\n- *Open roles:* {{ $json.totalRoles }} ({{ $json.sampleTitles }})\n- *Deliverability:* {{ $json.deliverabilityScore }}/100 {{ $json.emailProvider }}\n- *Public emails:* {{ $json.emails || 'none found' }}",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "id": "node-sheets-hot",
+      "name": "10b. Log Hot Lead to CRM Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2100,
+        220
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list",
+          "cachedResultName": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "HotLeads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "companyName": "={{ $json.companyName }}",
+            "domain": "={{ $json.domain }}",
+            "leadScore": "={{ $json.leadScore }}",
+            "totalRoles": "={{ $json.totalRoles }}",
+            "engineeringRoles": "={{ $json.engineeringRoles }}",
+            "remoteRoles": "={{ $json.remoteRoles }}",
+            "sampleTitles": "={{ $json.sampleTitles }}",
+            "resolvedBoard": "={{ $json.resolvedBoard }}",
+            "deliverabilityScore": "={{ $json.deliverabilityScore }}",
+            "emailProvider": "={{ $json.emailProvider }}",
+            "emails": "={{ $json.emails }}",
+            "technologies": "={{ $json.technologies }}",
+            "enrichmentStatus": "={{ $json.enrichmentStatus }}",
+            "evaluatedAt": "={{ $json.evaluatedAt }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "companyName",
+              "displayName": "companyName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "domain",
+              "displayName": "domain",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "leadScore",
+              "displayName": "leadScore",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "totalRoles",
+              "displayName": "totalRoles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "engineeringRoles",
+              "displayName": "engineeringRoles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "remoteRoles",
+              "displayName": "remoteRoles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sampleTitles",
+              "displayName": "sampleTitles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resolvedBoard",
+              "displayName": "resolvedBoard",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "deliverabilityScore",
+              "displayName": "deliverabilityScore",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "emailProvider",
+              "displayName": "emailProvider",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "emails",
+              "displayName": "emails",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "technologies",
+              "displayName": "technologies",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "enrichmentStatus",
+              "displayName": "enrichmentStatus",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "evaluatedAt",
+              "displayName": "evaluatedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "node-sheets-nurture",
+      "name": "10c. Log Nurture Lead to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2100,
+        420
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list",
+          "cachedResultName": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "NurtureLeads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "companyName": "={{ $json.companyName }}",
+            "domain": "={{ $json.domain }}",
+            "leadScore": "={{ $json.leadScore }}",
+            "totalRoles": "={{ $json.totalRoles }}",
+            "engineeringRoles": "={{ $json.engineeringRoles }}",
+            "remoteRoles": "={{ $json.remoteRoles }}",
+            "sampleTitles": "={{ $json.sampleTitles }}",
+            "resolvedBoard": "={{ $json.resolvedBoard }}",
+            "deliverabilityScore": "={{ $json.deliverabilityScore }}",
+            "emailProvider": "={{ $json.emailProvider }}",
+            "emails": "={{ $json.emails }}",
+            "technologies": "={{ $json.technologies }}",
+            "enrichmentStatus": "={{ $json.enrichmentStatus }}",
+            "evaluatedAt": "={{ $json.evaluatedAt }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "companyName",
+              "displayName": "companyName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "domain",
+              "displayName": "domain",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "leadScore",
+              "displayName": "leadScore",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "totalRoles",
+              "displayName": "totalRoles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "engineeringRoles",
+              "displayName": "engineeringRoles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "remoteRoles",
+              "displayName": "remoteRoles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sampleTitles",
+              "displayName": "sampleTitles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resolvedBoard",
+              "displayName": "resolvedBoard",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "deliverabilityScore",
+              "displayName": "deliverabilityScore",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "emailProvider",
+              "displayName": "emailProvider",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "emails",
+              "displayName": "emails",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "technologies",
+              "displayName": "technologies",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "enrichmentStatus",
+              "displayName": "enrichmentStatus",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "evaluatedAt",
+              "displayName": "evaluatedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "1. Configure Target Companies & Thresholds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "1. Configure Target Companies & Thresholds": {
+      "main": [
+        [
+          {
+            "node": "2. Fetch Live ATS Jobs (Apify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Fetch Live ATS Jobs (Apify)": {
+      "main": [
+        [
+          {
+            "node": "3. Any Jobs Returned?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Any Jobs Returned?": {
+      "main": [
+        [
+          {
+            "node": "4. Group Jobs by Company Domain",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "3b. Notify: No Jobs Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Group Jobs by Company Domain": {
+      "main": [
+        [
+          {
+            "node": "5. Active Hiring Signal?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. Active Hiring Signal?": {
+      "main": [
+        [
+          {
+            "node": "6. Collect Domains for One Batch Call",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "5b. Below Hiring Threshold (skip)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. Collect Domains for One Batch Call": {
+      "main": [
+        [
+          {
+            "node": "7. Enrich Domains: DNS, Email & Tech Stack (Apify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "7. Enrich Domains: DNS, Email & Tech Stack (Apify)": {
+      "main": [
+        [
+          {
+            "node": "8. Compute Lead Score by Domain (0-100)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8. Compute Lead Score by Domain (0-100)": {
+      "main": [
+        [
+          {
+            "node": "9. Hot Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "9. Hot Lead?": {
+      "main": [
+        [
+          {
+            "node": "10a. Alert Sales Slack Channel",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "10b. Log Hot Lead to CRM Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "10c. Log Nurture Lead to Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}
