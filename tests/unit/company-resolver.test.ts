@@ -189,6 +189,29 @@ describe('CompanyBoardResolver domainMatch', () => {
     expect(lookups).toEqual(['lunar.app', 'gone.io']);
   });
 
+  it('looks a career subdomain up by its registrable domain (the domain map key)', async () => {
+    const source = fakeSource({ 'recruitee:bunq': 3 });
+    const lookups: string[] = [];
+    const resolver = new CompanyBoardResolver(source, undefined, async (domain) => {
+      lookups.push(domain);
+      return domain === 'bunq.com' ? { provider: 'recruitee', companySlug: 'bunq' } : null;
+    });
+    const result = await resolver.resolve('https://careers.bunq.com/jobs', OPTS);
+    expect(result).toMatchObject({
+      domain: 'careers.bunq.com',
+      status: 'resolved',
+      matchedBy: 'index',
+      board: { provider: 'recruitee', companySlug: 'bunq' },
+      attempts: 1,
+    });
+    expect(lookups).toEqual(['careers.bunq.com', 'bunq.com']);
+
+    // A domain that already is registrable is looked up once.
+    lookups.length = 0;
+    await resolver.resolve('monzo.co.uk', OPTS);
+    expect(lookups).toEqual(['monzo.co.uk']);
+  });
+
   it('keeps guessing when the lookup itself fails', async () => {
     const source = fakeSource({ 'ashby:acme': 1 });
     const resolver = new CompanyBoardResolver(source, undefined, async () => {

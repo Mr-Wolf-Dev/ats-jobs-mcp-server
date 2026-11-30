@@ -2,6 +2,7 @@ import {
   RESOLUTION_ORDER,
   candidateSlugs,
   normalizeCompanyDomain,
+  registrableDomain,
 } from '../domain/company-domain.js';
 import type { AtsProvider, BoardTarget, NormalizedJob } from '../domain/job-schema.js';
 import type { FetchBoardOptions, JobSource } from '../ports/job-source.js';
@@ -104,7 +105,12 @@ export class CompanyBoardResolver {
     let indexed: BoardTarget | null = null;
     if (this.lookup) {
       try {
+        // The domain map is keyed by registrable domain: `careers.bunq.com` -> `bunq.com`.
         indexed = await this.lookup(domain);
+        const registrable = registrableDomain(domain);
+        if (!indexed && registrable && registrable !== domain) {
+          indexed = await this.lookup(registrable);
+        }
       } catch (err) {
         errors.push(`index lookup: ${err instanceof Error ? err.message : String(err)}`);
       }

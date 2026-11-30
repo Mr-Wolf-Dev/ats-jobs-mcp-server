@@ -23,21 +23,49 @@
       "jobUrl": { "type": "string", "description": "Public job posting URL." },
       "applyUrl": { "type": ["string", "null"], "description": "Direct application URL." },
       "description": { "type": ["string", "null"], "description": "Optional plain-text job description." },
-      "companyDomain": { "type": "string", "description": "Company domain from companyDomains that resolved to this board (only on items found via companyDomains)." },
+      "companyDomain": { "type": "string", "description": "Company domain: from companyDomains (boards mode) or learned by the index (companies mode, when known)." },
       "resolvedBoard": { "type": "string", "description": "Board (provider:slug) that the companyDomain resolved to (only on items found via companyDomains)." },
-      "indexUpdatedAt": { "type": "string", "description": "Search mode only: when the shared index this job came from was refreshed (ISO time). Jobs can close after this moment." }
+      "indexUpdatedAt": { "type": "string", "description": "Search and companies modes: when the board was last fetched into the shared index (ISO time). Jobs can close after this moment." },
+      "recordType": { "type": "string", "enum": ["company"], "description": "Companies mode only: \"company\" marks a company record (job items have no recordType)." },
+      "board": { "type": "string", "description": "Companies mode: the board as provider:slug, usable as-is in boards." },
+      "careersUrl": { "type": "string", "description": "Companies mode: public careers page of the board." },
+      "openJobs": { "type": "integer", "description": "Companies mode: open jobs matching the filters (all open jobs without filters)." },
+      "totalOpenJobs": { "type": "integer", "description": "Companies mode: all open jobs of the board in the index." },
+      "jobsByDepartment": { "type": "object", "description": "Companies mode: matching open jobs per department (top 25, the rest under \"(other departments)\")." },
+      "jobsBySeniority": { "type": "object", "description": "Companies mode: matching open jobs per seniority band inferred from titles (entry, mid, senior, leadership, unknown)." },
+      "jobsFirstSeenLast7Days": { "type": ["integer", "null"], "description": "Companies mode: matching jobs the index first saw in the last 7 days; null before the board has history." },
+      "jobsFirstSeenLast30Days": { "type": ["integer", "null"], "description": "Companies mode: matching jobs the index first saw in the last 30 days; null before the board has history." },
+      "remoteJobs": { "type": "integer", "description": "Companies mode: matching remote-friendly jobs." },
+      "remoteShare": { "type": "number", "description": "Companies mode: remoteJobs / openJobs (0-1)." },
+      "topLocations": { "type": "array", "description": "Companies mode: up to 5 most frequent locations of the matching jobs, with job counts.", "items": {"type": "object"} }
     },
-    "required": [
-      "jobId",
-      "provider",
-      "companySlug",
-      "companyName",
-      "title",
-      "location",
-      "workplaceType",
-      "isRemote",
-      "seniority",
-      "jobUrl"
+    "anyOf": [
+      {
+        "required": [
+          "jobId",
+          "provider",
+          "companySlug",
+          "companyName",
+          "title",
+          "location",
+          "workplaceType",
+          "isRemote",
+          "seniority",
+          "jobUrl"
+        ]
+      },
+      {
+        "required": [
+          "recordType",
+          "companyName",
+          "provider",
+          "companySlug",
+          "board",
+          "careersUrl",
+          "openJobs",
+          "indexUpdatedAt"
+        ]
+      }
     ]
   },
   "views": {
@@ -75,6 +103,39 @@
           "salaryCurrency": { "label": "Currency", "format": "text" },
           "postedAt": { "label": "Posted", "format": "date" },
           "jobUrl": { "label": "URL", "format": "link" }
+        }
+      }
+    },
+    "companies": {
+      "title": "Companies Hiring Now",
+      "description": "One row per company in companies mode: open jobs, recent openings, remote share and careers page.",
+      "transformation": {
+        "fields": [
+          "companyName",
+          "provider",
+          "openJobs",
+          "totalOpenJobs",
+          "jobsFirstSeenLast7Days",
+          "jobsFirstSeenLast30Days",
+          "remoteShare",
+          "companyDomain",
+          "careersUrl",
+          "indexUpdatedAt"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "companyName": { "label": "Company", "format": "text" },
+          "provider": { "label": "ATS", "format": "text" },
+          "openJobs": { "label": "Open jobs", "format": "number" },
+          "totalOpenJobs": { "label": "All open jobs", "format": "number" },
+          "jobsFirstSeenLast7Days": { "label": "First seen 7 d", "format": "number" },
+          "jobsFirstSeenLast30Days": { "label": "First seen 30 d", "format": "number" },
+          "remoteShare": { "label": "Remote share", "format": "number" },
+          "companyDomain": { "label": "Domain", "format": "text" },
+          "careersUrl": { "label": "Careers page", "format": "link" },
+          "indexUpdatedAt": { "label": "Updated", "format": "date" }
         }
       }
     }

@@ -19,20 +19,25 @@ export const CARRY_MAX_AGE_HOURS = 72;
 /**
  * Compact job record stored in the index shards: a NormalizedJob without description, plus
  * `fetchedAt` (when its board was last fetched successfully; older than the generation when the
- * record was carried over from a previous refresh).
+ * record was carried over from a previous refresh) and, from schema 1.1, `firstSeenAt` (the
+ * refresh that first found this job id; see hiring-history.ts).
  */
 export type IndexedJob = Omit<
   NormalizedJob,
   'description' | 'companyDomain' | 'resolvedBoard' | 'indexUpdatedAt'
-> & { fetchedAt?: string };
+> & { fetchedAt?: string; firstSeenAt?: string };
 
-export function toIndexedJob(job: NormalizedJob, fetchedAt?: string): IndexedJob {
+export function toIndexedJob(job: NormalizedJob, fetchedAt?: string, firstSeenAt?: string): IndexedJob {
   const { description, companyDomain, resolvedBoard, indexUpdatedAt, ...rest } = job;
   void description;
   void companyDomain;
   void resolvedBoard;
   void indexUpdatedAt;
-  return fetchedAt ? { ...rest, fetchedAt } : rest;
+  return {
+    ...rest,
+    ...(fetchedAt ? { fetchedAt } : {}),
+    ...(firstSeenAt ? { firstSeenAt } : {}),
+  };
 }
 
 /** FNV-1a 32-bit hash of the lowercased board key, reduced to a shard number. */
@@ -117,6 +122,37 @@ export type SearchCriteria = z.infer<typeof SearchCriteriaSchema>;
 
 export function parseSearchCriteria(raw: unknown): SearchCriteria {
   return SearchCriteriaSchema.parse(raw ?? {});
+}
+
+const FILTER_LISTS = ['keywords', 'companies', 'locations', 'departments', 'providers', 'workplaceTypes'] as const;
+const FILTER_SCALARS = ['postedWithinDays', 'postedAfter', 'maxItems', 'minOpenJobs', 'sortBy'] as const;
+const FILTER_FLAGS = ['remoteOnly', 'includeDescription'] as const;
+const MAX_LOGGED_VALUES = 20;
+const MAX_LOGGED_CHARS = 80;
+
+/**
+ * The filters a search/companies run used, for the SUMMARY record (which niches users ask for).
+ * Whitelisted filter fields only (never tokens, user or run identifiers), empty lists and false
+ * flags dropped, at most 20 values of 80 characters per list (`<name>Total` keeps the real count).
+ */
+export function describeFilters(criteria: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const name of FILTER_LISTS) {
+    const value = criteria[name];
+    if (!Array.isArray(value) || value.length === 0) continue;
+    out[name] = value.slice(0, MAX_LOGGED_VALUES).map((v) => String(v).slice(0, MAX_LOGGED_CHARS));
+    if (value.length > MAX_LOGGED_VALUES) out[`${name}Total`] = value.length;
+  }
+  for (const name of FILTER_FLAGS) {
+    if (criteria[name] === true) out[name] = true;
+  }
+  for (const name of FILTER_SCALARS) {
+    const value = criteria[name];
+    if (typeof value === 'number' || (typeof value === 'string' && value.length > 0)) {
+      out[name] = typeof value === 'string' ? value.slice(0, MAX_LOGGED_CHARS) : value;
+    }
+  }
+  return out;
 }
 
 function anyIncludes(haystack: string, needles: string[]): boolean {
@@ -265,8 +301,34 @@ export const ProviderStatsSchema = z.object({
 });
 export type ProviderStats = z.infer<typeof ProviderStatsSchema>;
 
+/**
+ * Version of the index layout written by this build (`major.minor`). Readers accept any minor
+ * of their major (minors only add optional fields) and refuse other majors. 1.0 = manifests
+ * written before the field existed; 1.1 adds `firstSeenAt` on job records and the daily rollup.
+ */
+export const INDEX_SCHEMA_VERSION = '1.1';
+export const SUPPORTED_SCHEMA_MAJOR = 1;
+
+/**
+ * Layout version of a raw MANIFEST: its `schemaVersion`, or `<schema>.0` for manifests written
+ * before `schemaVersion` existed. Null when neither field is usable.
+ */
+export function manifestSchemaVersion(raw: unknown): string | null {
+  if (raw === null || typeof raw !== 'object') return null;
+  const record = raw as { schemaVersion?: unknown; schema?: unknown };
+  if (typeof record.schemaVersion === 'string' && /^\d+\.\d+$/.test(record.schemaVersion)) {
+    return record.schemaVersion;
+  }
+  if (record.schemaVersion === undefined && typeof record.schema === 'number' && Number.isInteger(record.schema)) {
+    return `${record.schema}.0`;
+  }
+  return null;
+}
+
 export const IndexManifestSchema = z.object({
+  /** Kept at 1 for the whole 1.x line: builds older than schemaVersion require it. */
   schema: z.literal(1),
+  schemaVersion: z.string().regex(/^\d+\.\d+$/).default('1.0'),
   version: z.string(),
   createdAt: z.string(),
   durationMs: z.number(),
@@ -288,6 +350,8 @@ export const IndexManifestSchema = z.object({
   /** Providers suspended for the rest of the run after repeated HTTP 429. */
   rateLimitedProviders: z.array(z.string()).default([]),
   sample: z.number().int().nullable(),
+  /** Key of the daily per-board rollup written with this generation (schema 1.1+). */
+  rollupKey: z.string().optional(),
 });
 export type IndexManifest = z.infer<typeof IndexManifestSchema>;
 

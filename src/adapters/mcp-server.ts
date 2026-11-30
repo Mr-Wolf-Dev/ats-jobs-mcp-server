@@ -10,7 +10,13 @@ import { collectJobs, type AtsBillingEvent, type ExtractionSummary } from './api
 import { fetchAllBoards } from './ats-http-client.js';
 import { AtsProviderSchema, WorkplaceTypeSchema, type NormalizedJob } from '../domain/job-schema.js';
 import { parseSearchCriteria } from '../domain/job-index.js';
-import { materializeIndexedJobs, searchJobIndex, type JobIndexReader } from './index-search.js';
+import { CompanySortSchema, parseCompanyCriteria } from '../domain/company-signals.js';
+import {
+  materializeIndexedJobs,
+  searchHiringCompanies,
+  searchJobIndex,
+  type JobIndexReader,
+} from './index-search.js';
 
 export interface McpServerDependencies {
   source: JobSource;
@@ -271,9 +277,11 @@ export function createConfiguredMcpServer(deps: McpServerDependencies): McpServe
       const result = deps.index
         ? await searchJobIndex(deps.index, criteria, new Date())
         : null;
-      if (!result || result.status === 'missing') {
+      if (!result || result.status !== 'ok') {
         throw new Error(
-          'The shared job index has not been built yet: use search_ats_jobs with boards or companyDomains.',
+          result?.status === 'unavailable'
+            ? (result.warning ?? 'The shared job index is unavailable right now.')
+            : 'The shared job index has not been built yet: use search_ats_jobs with boards or companyDomains.',
         );
       }
       const { items } = await materializeIndexedJobs(result.jobs, {
@@ -291,6 +299,68 @@ export function createConfiguredMcpServer(deps: McpServerDependencies): McpServe
                 count: items.length,
                 matched: result.matched,
                 jobs: items,
+                index: {
+                  version: result.indexVersion,
+                  updatedAt: result.indexUpdatedAt,
+                  ageHours: result.indexAgeHours,
+                  stale: result.stale,
+                  ...(result.warning ? { warning: result.warning } : {}),
+                },
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'search_hiring_companies',
+    {
+      description:
+        'List companies hiring now from the shared ATS index: one record per company board with open jobs, jobs by department and seniority, jobs first seen in the last 7/30 days, remote share, top locations and the careers page URL. Filter by role keywords, departments, locations, ATS, remote; sort by open jobs or recent openings.',
+      inputSchema: {
+        keywords: z
+          .array(z.string())
+          .optional()
+          .describe('Only count jobs whose title, department or company name contains any keyword (e.g. ["account executive"])'),
+        departments: z.array(z.string()).optional().describe('Only count jobs in these department substrings'),
+        locations: z.array(z.string()).optional().describe('Only count jobs in these location substrings, e.g. ["Germany", "Remote"]'),
+        providers: z.array(AtsProviderSchema).optional().describe('Restrict to these ATS'),
+        remoteOnly: z.boolean().optional().describe('Only count remote-friendly jobs'),
+        minOpenJobs: z.number().int().min(1).optional().describe('Minimum matching open jobs per company (default 1)'),
+        sortBy: CompanySortSchema.optional().describe('openJobs (default) or recentOpenings (jobs first seen in the last 7, then 30 days)'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_INDEX_RESULTS)
+          .optional()
+          .describe(`Maximum companies to return (1-${MAX_INDEX_RESULTS}, default 10)`),
+      },
+    },
+    async ({ limit, ...filters }) => {
+      const criteria = parseCompanyCriteria({ ...filters, maxItems: limit ?? 10 });
+      const result = deps.index ? await searchHiringCompanies(deps.index, criteria, new Date()) : null;
+      if (!result || result.status !== 'ok') {
+        throw new Error(
+          result?.status === 'unavailable'
+            ? (result.warning ?? 'The shared job index is unavailable right now.')
+            : 'The shared job index has not been built yet: use search_ats_jobs with boards or companyDomains.',
+        );
+      }
+      await deps.billing.charge('mcp-query', 1);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                count: result.companies.length,
+                matched: result.matched,
+                companies: result.companies,
                 index: {
                   version: result.indexVersion,
                   updatedAt: result.indexUpdatedAt,

@@ -1,6 +1,7 @@
 import { Actor } from 'apify';
+import { parseCompanyCriteria, type CompanyRecord } from '../domain/company-signals.js';
 import { filterAndDeduplicateJobs } from '../domain/job-filter.js';
-import { RefreshInputSchema, parseSearchCriteria } from '../domain/job-index.js';
+import { RefreshInputSchema, describeFilters, parseSearchCriteria } from '../domain/job-index.js';
 import {
   parseActorInput,
   parseRunMode,
@@ -20,11 +21,13 @@ import { assertRefreshAuthorized, refreshJobIndex } from './index-refresh.js';
 import {
   KvJobIndex,
   materializeIndexedJobs,
+  searchHiringCompanies,
   searchJobIndex,
+  type IndexStatus,
   type JobIndexReader,
 } from './index-search.js';
 
-export type AtsBillingEvent = 'job-extracted' | 'mcp-query';
+export type AtsBillingEvent = 'job-extracted' | 'mcp-query' | 'company-record';
 
 export interface ResolvedCompany {
   domain: string;
@@ -55,7 +58,7 @@ export interface ExtractionSummary {
 
 export interface SearchRunSummary {
   mode: 'search';
-  indexStatus: 'ok' | 'missing';
+  indexStatus: IndexStatus;
   indexVersion: string | null;
   indexUpdatedAt: string | null;
   indexAgeHours: number | null;
@@ -66,6 +69,8 @@ export interface SearchRunSummary {
   matched: number;
   totalJobs: number;
   descriptionsUnavailable: number;
+  /** Filters used by this run (no user identifiers): which niches users search for. */
+  filters: Record<string, unknown>;
 }
 
 export interface RefreshRunSummary {
@@ -79,7 +84,22 @@ export interface RefreshRunSummary {
   peakRssMb?: number;
 }
 
-export type RunSummary = ExtractionSummary | SearchRunSummary | RefreshRunSummary;
+export interface CompanyRunSummary {
+  mode: 'companies';
+  indexStatus: IndexStatus;
+  indexVersion: string | null;
+  indexUpdatedAt: string | null;
+  indexAgeHours: number | null;
+  stale: boolean;
+  warning: string | null;
+  jobsScanned: number;
+  matchedCompanies: number;
+  totalCompanies: number;
+  /** Filters used by this run (no user identifiers): which niches users ask for. */
+  filters: Record<string, unknown>;
+}
+
+export type RunSummary = ExtractionSummary | SearchRunSummary | CompanyRunSummary | RefreshRunSummary;
 
 export interface ExtractionDependencies {
   source: JobSource;
@@ -99,6 +119,10 @@ export interface ExtractionDependencies {
 export interface ActorDependencies extends ExtractionDependencies {
   /** Persists the run summary of any mode (KV store `SUMMARY`). */
   setSummary?: (summary: RunSummary) => Promise<void>;
+  /** Dataset writer for company records (companies mode); defaults to pushData. */
+  pushCompanies?: (items: CompanyRecord[]) => Promise<void>;
+  /** Run status message shown in the Console (Actor.setStatusMessage in batch runs). */
+  setStatusMessage?: (message: string) => Promise<void>;
   /** Writable index store, used only by the owner-only refresh-index mode. */
   indexStore?: IndexStore;
   env?: Record<string, string | undefined>;
@@ -342,6 +366,51 @@ export async function runIndexSearch(rawInput: unknown, deps: ActorDependencies)
       matched: result.matched,
       totalJobs: items.length,
       descriptionsUnavailable,
+      filters: describeFilters(criteria),
+    });
+  }
+  return items;
+}
+
+/**
+ * Companies mode: one record per board of the shared index (companies hiring now), with open jobs
+ * by department and seniority and jobs first seen in the last 7/30 days. Charges `company-record`
+ * per returned company; nothing on empty results or when the index is missing or unavailable.
+ */
+export async function runCompanySearch(rawInput: unknown, deps: ActorDependencies): Promise<CompanyRecord[]> {
+  const criteria = parseCompanyCriteria(rawInput);
+  const log = deps.log ?? ((message: string) => console.log(message));
+  const now = (deps.now ?? (() => new Date()))();
+  const index: JobIndexReader = deps.index ?? {
+    readManifest: async () => null,
+    readShard: async function* () {},
+    lookupDomain: async () => null,
+  };
+  const result = await searchHiringCompanies(index, criteria, now);
+  if (result.warning) {
+    log(`WARNING: ${result.warning}`);
+  }
+  const items = result.status === 'ok' ? result.companies : [];
+  if (items.length > 0) {
+    await (deps.pushCompanies ?? ((records: CompanyRecord[]) => deps.pushData(records as unknown as NormalizedJob[])))(items);
+    await deps.billing.charge('company-record', items.length);
+  }
+  log(
+    `Companies: ${items.length} returned (${result.matched} matched, ${result.jobsScanned} jobs scanned); index ${result.indexVersion ?? result.status}, updated ${result.indexUpdatedAt ?? 'never'}.`,
+  );
+  if (deps.setSummary) {
+    await deps.setSummary({
+      mode: 'companies',
+      indexStatus: result.status,
+      indexVersion: result.indexVersion ?? null,
+      indexUpdatedAt: result.indexUpdatedAt ?? null,
+      indexAgeHours: result.indexAgeHours ?? null,
+      stale: result.stale,
+      warning: result.warning ?? null,
+      jobsScanned: result.jobsScanned,
+      matchedCompanies: result.matched,
+      totalCompanies: items.length,
+      filters: describeFilters(criteria),
     });
   }
   return items;
@@ -386,7 +455,13 @@ export async function runIndexRefresh(rawInput: unknown, deps: ActorDependencies
     log(`Slug index ${slugIndex.version}: ${slugIndex.boards.length} boards ${JSON.stringify(slugIndex.counts)}`);
   }
 
-  if (!input.skipJobRefresh) {
+  const directory = input.skipJobRefresh ? null : await readSlugIndex(store);
+  if (!input.skipJobRefresh && (!directory || directory.boards.length === 0)) {
+    // Nothing to crawl is a deliberate refusal, not a crash: the run ends normally and says so.
+    summary.status = 'aborted';
+    summary.reason = 'the board directory (SLUG_INDEX) has no boards: nothing to refresh, previous index kept';
+    log(`refresh aborted: ${summary.reason}`);
+  } else if (!input.skipJobRefresh) {
     const report = await refreshJobIndex(store, deps.source, {
       concurrency: input.refreshConcurrency,
       perProviderConcurrency: input.refreshPerProviderConcurrency,
@@ -414,13 +489,44 @@ export async function runIndexRefresh(rawInput: unknown, deps: ActorDependencies
   if (deps.setSummary) {
     await deps.setSummary(summary);
   }
+  if (deps.setStatusMessage) {
+    await deps.setStatusMessage(refreshStatusMessage(summary));
+  }
 }
 
-/** Dispatches on `mode`: `boards` (default, v0 behaviour), `search`, `refresh-index`. */
-export async function runActor(rawInput: unknown, deps: ActorDependencies): Promise<NormalizedJob[]> {
+/**
+ * One-line outcome of a refresh for the Console status message. A refresh that refused to
+ * publish (too many failures, empty directory) still ends SUCCEEDED: the reason is here and in
+ * the SUMMARY record, and the previous index stays live.
+ */
+export function refreshStatusMessage(summary: RefreshRunSummary): string {
+  const index = summary.index ?? {};
+  const jobs = typeof index.jobsTotal === 'number' ? index.jobsTotal : 0;
+  const boards = typeof index.boardsTotal === 'number' ? index.boardsTotal : 0;
+  const limited = Array.isArray(index.rateLimitedProviders) ? (index.rateLimitedProviders as string[]) : [];
+  const suspended = limited.length > 0 ? `; suspended after HTTP 429: ${limited.join(', ')}` : '';
+  switch (summary.status) {
+    case 'published':
+      return `Index ${String(index.version)} published: ${jobs} jobs from ${boards} boards${suspended}.`;
+    case 'aborted':
+      return `Index not published (previous index kept): ${summary.reason ?? 'refresh refused'}.`;
+    case 'trial':
+      return `Trial refresh measured on ${boards} boards (${jobs} jobs); live index untouched${suspended}.`;
+    case 'slug-index-only':
+      return 'Board directory rebuilt; jobs not refreshed (skipJobRefresh).';
+  }
+}
+
+/** Dispatches on `mode`: `boards` (default, v0 behaviour), `search`, `companies`, `refresh-index`. */
+export async function runActor(
+  rawInput: unknown,
+  deps: ActorDependencies,
+): Promise<NormalizedJob[] | CompanyRecord[]> {
   switch (parseRunMode(rawInput)) {
     case 'search':
       return runIndexSearch(rawInput, deps);
+    case 'companies':
+      return runCompanySearch(rawInput, deps);
     case 'refresh-index':
       await runIndexRefresh(rawInput, deps);
       return [];
@@ -444,8 +550,14 @@ export async function runActorBatch(
     pushData: async (items) => {
       await Actor.pushData(items);
     },
+    pushCompanies: async (items) => {
+      await Actor.pushData(items);
+    },
     setSummary: async (summary) => {
       await Actor.setValue('SUMMARY', summary);
+    },
+    setStatusMessage: async (message) => {
+      await Actor.setStatusMessage(message);
     },
   };
 
@@ -460,7 +572,7 @@ export async function runActorBatch(
     deps.source = new AtsHttpClient({ timeoutMs: 30_000 });
   } else {
     const domains = (input as { companyDomains?: unknown[] } | null)?.companyDomains;
-    if (mode === 'search' || (Array.isArray(domains) && domains.length > 0)) {
+    if (mode === 'search' || mode === 'companies' || (Array.isArray(domains) && domains.length > 0)) {
       deps.index = new KvJobIndex(await openApifyIndexStore());
     }
   }

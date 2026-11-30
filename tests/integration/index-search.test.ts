@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runActor, type AtsBillingEvent } from '../../src/adapters/apify-actor.js';
+import { refreshStatusMessage, runActor, type AtsBillingEvent } from '../../src/adapters/apify-actor.js';
 import { KEYS, writeSlugIndex } from '../../src/adapters/index-layout.js';
 import { refreshJobIndex } from '../../src/adapters/index-refresh.js';
 import { KvJobIndex, materializeIndexedJobs, searchJobIndex } from '../../src/adapters/index-search.js';
@@ -177,6 +177,7 @@ describe('runActor mode "search"', () => {
       indexUpdatedAt: '2026-11-30T06:00:00.000Z',
       stale: false,
       totalJobs: 3,
+      filters: { keywords: ['rust'], maxItems: 10 },
     });
   });
 
@@ -267,6 +268,90 @@ describe('runActor mode "refresh-index"', () => {
     expect(summary).toMatchObject({ mode: 'refresh-index', status: 'published' });
     expect(await store.getJson(KEYS.manifest)).not.toBeNull();
   });
+
+  async function ownerRefresh(store: MemoryIndexStore, source: JobSource) {
+    let summary: Record<string, unknown> | undefined;
+    const messages: string[] = [];
+    await runActor(
+      { mode: 'refresh-index', refreshToken: 'owner-secret' },
+      {
+        source,
+        billing: billingSpy().billing,
+        pushData: async () => undefined,
+        setSummary: async (s) => {
+          summary = s as unknown as Record<string, unknown>;
+        },
+        setStatusMessage: async (m) => {
+          messages.push(m);
+        },
+        log: () => undefined,
+        indexStore: store,
+        env: { INDEX_REFRESH_TOKEN: 'owner-secret' },
+      },
+    );
+    return { summary, messages };
+  }
+
+  it('ends normally (no throw) when the refresh deliberately refuses to publish, and says why', async () => {
+    const store = new MemoryIndexStore();
+    const acc = new SlugIndexAccumulator();
+    for (const slug of ['a', 'b', 'c']) acc.addBoard({ provider: 'greenhouse', companySlug: slug });
+    await writeSlugIndex(store, acc.toIndex({ createdAt: '2026-11-30T00:00:00.000Z', collections: [], failedPages: [] }));
+    const down: JobSource = {
+      async fetchBoardJobs(target) {
+        throw new HttpStatusError(503, `https://ats/${target.companySlug}`);
+      },
+    };
+    const { summary, messages } = await ownerRefresh(store, down);
+    expect(summary).toMatchObject({ mode: 'refresh-index', status: 'aborted' });
+    expect(String(summary?.reason)).toMatch(/success ratio/);
+    expect(messages.at(-1)).toMatch(/not published/i);
+    expect(await store.getJson(KEYS.manifest)).toBeNull();
+  });
+
+  it('ends normally when the board directory is empty (nothing to refresh)', async () => {
+    const store = new MemoryIndexStore();
+    await writeSlugIndex(
+      store,
+      new SlugIndexAccumulator().toIndex({ createdAt: '2026-11-30T00:00:00.000Z', collections: [], failedPages: [] }),
+    );
+    const { summary, messages } = await ownerRefresh(store, catalogSource());
+    expect(summary).toMatchObject({ status: 'aborted' });
+    expect(String(summary?.reason)).toMatch(/no boards/i);
+    expect(messages.at(-1)).toMatch(/not published/i);
+  });
+
+  it('reports a published refresh (jobs, boards, suspended providers) in the status message', async () => {
+    const store = new MemoryIndexStore();
+    const acc = new SlugIndexAccumulator();
+    acc.addBoard({ provider: 'greenhouse', companySlug: 'stripe' });
+    await writeSlugIndex(store, acc.toIndex({ createdAt: '2026-11-30T00:00:00.000Z', collections: [], failedPages: [] }));
+    const { summary, messages } = await ownerRefresh(store, catalogSource());
+    expect(summary).toMatchObject({ status: 'published' });
+    expect(messages.at(-1)).toMatch(/published/i);
+    expect(messages.at(-1)).toMatch(/2 jobs/);
+  });
+
+  it('names the providers suspended after repeated HTTP 429 in the status message', () => {
+    const message = refreshStatusMessage({
+      mode: 'refresh-index',
+      status: 'published',
+      index: { version: 'v1', jobsTotal: 10, boardsTotal: 4, rateLimitedProviders: ['workable'] },
+      http: { requests: 0, bytes: 0 },
+    });
+    expect(message).toBe('Index v1 published: 10 jobs from 4 boards; suspended after HTTP 429: workable.');
+  });
+
+  it('still fails on a genuine crash (store write error)', async () => {
+    const store = new MemoryIndexStore();
+    const acc = new SlugIndexAccumulator();
+    acc.addBoard({ provider: 'greenhouse', companySlug: 'stripe' });
+    await writeSlugIndex(store, acc.toIndex({ createdAt: '2026-11-30T00:00:00.000Z', collections: [], failedPages: [] }));
+    store.setBinary = async () => {
+      throw new Error('kv write failed');
+    };
+    await expect(ownerRefresh(store, catalogSource())).rejects.toThrow(/kv write failed/);
+  });
 });
 
 describe('companyDomains with the index', () => {
@@ -329,7 +414,7 @@ describe('materializeIndexedJobs', () => {
     void description;
     const { items } = await materializeIndexedJobs(
       [
-        { ...rest, jobId: 'fresh', fetchedAt: '2026-11-30T06:00:00.000Z' },
+        { ...rest, jobId: 'fresh', fetchedAt: '2026-11-30T06:00:00.000Z', firstSeenAt: '2026-11-28T06:00:00.000Z' },
         { ...rest, jobId: 'carried', fetchedAt: '2026-11-29T06:00:00.000Z' },
         { ...rest, jobId: 'legacy' },
       ],
@@ -341,5 +426,7 @@ describe('materializeIndexedJobs', () => {
       ['legacy', '2026-11-30T06:00:00.000Z'],
     ]);
     expect(items[0]).not.toHaveProperty('fetchedAt');
+    // History is internal to the index (companies mode); job items keep their documented schema.
+    expect(items[0]).not.toHaveProperty('firstSeenAt');
   });
 });

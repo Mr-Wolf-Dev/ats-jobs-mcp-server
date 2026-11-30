@@ -103,7 +103,7 @@ describe('createAtsMcpHttpServer', () => {
     });
   });
 
-  it('exposes search_ats_jobs, get_company_jobs, detect_hiring_signals and search_jobs_index and charges mcp-query', async () => {
+  it('exposes search_ats_jobs, get_company_jobs, detect_hiring_signals, search_jobs_index and search_hiring_companies and charges mcp-query', async () => {
     const client = new Client({ name: 'test-mcp-client', version: '1.0.0' });
     const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`));
     await client.connect(transport);
@@ -113,6 +113,7 @@ describe('createAtsMcpHttpServer', () => {
       'detect_hiring_signals',
       'get_company_jobs',
       'search_ats_jobs',
+      'search_hiring_companies',
       'search_jobs_index',
     ]);
 
@@ -336,6 +337,117 @@ describe('MCP search_jobs_index', () => {
     const transport = new StreamableHTTPClientTransport(new URL(`${url}/mcp`));
     await client.connect(transport);
     const res = await client.callTool({ name: 'search_jobs_index', arguments: { keywords: ['x'] } });
+    expect(res.isError).toBe(true);
+    expect(JSON.stringify(res.content)).toMatch(/not been built/);
+    expect(charges).toEqual([]);
+    await transport.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('returns an "unavailable" error and does not charge when the index layout is unknown', async () => {
+    const { MemoryIndexStore } = await import('../../src/adapters/memory-index-store.js');
+    const { KEYS } = await import('../../src/adapters/index-layout.js');
+    const { KvJobIndex } = await import('../../src/adapters/index-search.js');
+    const store = new MemoryIndexStore();
+    await store.setJson(KEYS.manifest, { schema: 2, schemaVersion: '2.0' });
+    const charges: unknown[] = [];
+    const server = createAtsMcpHttpServer({
+      source: fakeSource,
+      billing: {
+        async charge(eventName, count = 1) {
+          charges.push({ eventName, count });
+        },
+      },
+      index: new KvJobIndex(store),
+    });
+    const url = await new Promise<string>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`));
+    });
+    const client = new Client({ name: 'test-mcp-client', version: '1.0.0' });
+    const transport = new StreamableHTTPClientTransport(new URL(`${url}/mcp`));
+    await client.connect(transport);
+    const res = await client.callTool({ name: 'search_jobs_index', arguments: { keywords: ['x'] } });
+    expect(res.isError).toBe(true);
+    expect(JSON.stringify(res.content)).toMatch(/unavailable/);
+    expect(charges).toEqual([]);
+    await transport.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+});
+
+describe('MCP search_hiring_companies', () => {
+  it('returns one record per company from the index (limit <= 25) and charges one mcp-query', async () => {
+    const { MemoryIndexStore } = await import('../../src/adapters/memory-index-store.js');
+    const { writeSlugIndex } = await import('../../src/adapters/index-layout.js');
+    const { refreshJobIndex } = await import('../../src/adapters/index-refresh.js');
+    const { KvJobIndex } = await import('../../src/adapters/index-search.js');
+    const { SlugIndexAccumulator } = await import('../../src/domain/slug-discovery.js');
+
+    const store = new MemoryIndexStore();
+    const acc = new SlugIndexAccumulator();
+    acc.addBoard({ provider: 'ashby', companySlug: 'openai' });
+    acc.addBoard({ provider: 'greenhouse', companySlug: 'stripe' });
+    await writeSlugIndex(store, acc.toIndex({ createdAt: new Date().toISOString(), collections: [], failedPages: [] }));
+    await refreshJobIndex(store, fakeSource, { shardCount: 4 });
+
+    const charges: Array<{ eventName: AtsBillingEvent; count: number }> = [];
+    const server = createAtsMcpHttpServer({
+      source: fakeSource,
+      billing: {
+        async charge(eventName, count = 1) {
+          charges.push({ eventName, count });
+        },
+      },
+      index: new KvJobIndex(store),
+    });
+    const url = await new Promise<string>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`));
+    });
+    const client = new Client({ name: 'test-mcp-client', version: '1.0.0' });
+    const transport = new StreamableHTTPClientTransport(new URL(`${url}/mcp`));
+    await client.connect(transport);
+
+    const res = await client.callTool({
+      name: 'search_hiring_companies',
+      arguments: { departments: ['sales'], limit: 5 },
+    });
+    const parsed = JSON.parse((res.content as Array<{ text: string }>)[0]?.text ?? '') as {
+      count: number;
+      matched: number;
+      companies: Array<{ board: string; openJobs: number; careersUrl: string }>;
+      index: { version: string; stale: boolean };
+    };
+    expect(parsed.count).toBe(1);
+    expect(parsed.companies[0]).toMatchObject({ board: 'greenhouse:stripe', openJobs: 1, careersUrl: 'https://job-boards.greenhouse.io/stripe' });
+    expect(parsed.index.stale).toBe(false);
+
+    const tooMany = await client.callTool({ name: 'search_hiring_companies', arguments: { limit: 26 } });
+    expect(tooMany.isError).toBe(true);
+    const unknownSort = await client.callTool({ name: 'search_hiring_companies', arguments: { sortBy: 'velocity' } });
+    expect(unknownSort.isError).toBe(true);
+
+    expect(charges).toEqual([{ eventName: 'mcp-query', count: 1 }]);
+    await transport.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('returns an error and charges nothing without an index', async () => {
+    const charges: unknown[] = [];
+    const server = createAtsMcpHttpServer({
+      source: fakeSource,
+      billing: {
+        async charge(eventName, count = 1) {
+          charges.push({ eventName, count });
+        },
+      },
+    });
+    const url = await new Promise<string>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`));
+    });
+    const client = new Client({ name: 'test-mcp-client', version: '1.0.0' });
+    const transport = new StreamableHTTPClientTransport(new URL(`${url}/mcp`));
+    await client.connect(transport);
+    const res = await client.callTool({ name: 'search_hiring_companies', arguments: {} });
     expect(res.isError).toBe(true);
     expect(JSON.stringify(res.content)).toMatch(/not been built/);
     expect(charges).toEqual([]);

@@ -1,4 +1,4 @@
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   KEYS,
@@ -456,5 +456,158 @@ describe('refreshJobIndex', () => {
     expect(second.calls.length).toBeLessThan(40);
     expect(new Set([...first.calls, ...second.calls]).size).toBe(40);
     expect(await store.getJson(KEYS.refreshState)).toBeNull();
+  });
+});
+
+/** Decodes a (possibly multi-member) gzip NDJSON record. */
+function decodeRows<T>(bytes: Uint8Array | null): T[] {
+  if (!bytes) return [];
+  return gunzipSync(bytes)
+    .toString('utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as T);
+}
+
+async function allJobs(store: MemoryIndexStore): Promise<IndexedJob[]> {
+  const manifest = await readManifest(store);
+  const jobs: IndexedJob[] = [];
+  for (const shard of manifest?.shards ?? []) jobs.push(...decodeShard((await store.getBinary(shard.key)) as Uint8Array));
+  return jobs;
+}
+
+/** Source whose open job ids per board can change between refreshes. */
+function mutableSource(boards: Record<string, number[]>, gone: string[] = []): JobSource {
+  return {
+    async fetchBoardJobs(target) {
+      const key = `${target.provider}:${target.companySlug}`;
+      if (gone.includes(key)) throw new HttpStatusError(404, `https://ats/${key}`);
+      return (boards[key] ?? []).map((i) => ({
+        ...makeJob(target, i),
+        department: i % 2 === 0 ? 'Engineering' : 'Sales',
+      }));
+    },
+  };
+}
+
+interface RollupRowLike {
+  provider: string;
+  slug: string;
+  companyName: string;
+  domain?: string;
+  openJobs: number;
+  departments: Record<string, number>;
+  newJobs: number | null;
+  previousOpenJobs: number | null;
+  fetchedAt: string;
+}
+
+describe('refresh history (first seen + daily rollup)', () => {
+  const T1 = '2026-12-01T06:00:00Z';
+  const T2 = '2026-12-03T06:00:00Z';
+  const T3 = '2026-12-05T06:00:00Z';
+  const opts = { shardCount: 4, providerIntervalMs: {} };
+
+  it('stamps firstSeenAt on new job ids and carries it from the previous generation by job id', async () => {
+    const store = new MemoryIndexStore();
+    await seedSlugIndex(store, ['greenhouse:alpha', 'lever:beta']);
+    const boards: Record<string, number[]> = { 'greenhouse:alpha': [0, 1, 2], 'lever:beta': [5] };
+    await refreshJobIndex(store, mutableSource(boards), { ...opts, now: () => new Date(T1) });
+    expect((await allJobs(store)).every((j) => j.firstSeenAt === '2026-12-01T06:00:00.000Z')).toBe(true);
+
+    boards['greenhouse:alpha'] = [1, 2, 3];
+    await refreshJobIndex(store, mutableSource(boards), { ...opts, now: () => new Date(T2) });
+    const seen = Object.fromEntries((await allJobs(store)).map((j) => [j.jobId, j.firstSeenAt]));
+    expect(seen).toEqual({
+      'greenhouse:alpha:1': '2026-12-01T06:00:00.000Z',
+      'greenhouse:alpha:2': '2026-12-01T06:00:00.000Z',
+      'greenhouse:alpha:3': '2026-12-03T06:00:00.000Z',
+      'lever:beta:5': '2026-12-01T06:00:00.000Z',
+    });
+  });
+
+  it('dates jobs of a legacy generation (no firstSeenAt) to when that generation fetched them', async () => {
+    const store = new MemoryIndexStore();
+    await seedSlugIndex(store, ['greenhouse:alpha']);
+    const boards: Record<string, number[]> = { 'greenhouse:alpha': [0, 1] };
+    await refreshJobIndex(store, mutableSource(boards), { ...opts, now: () => new Date(T1) });
+    // Rewrite the live shards as build 0.1.11 wrote them: no firstSeenAt.
+    for (const shard of (await readManifest(store))?.shards ?? []) {
+      const legacy = decodeShard((await store.getBinary(shard.key)) as Uint8Array)
+        .map(({ firstSeenAt, ...rest }) => (void firstSeenAt, `${JSON.stringify(rest)}\n`))
+        .join('');
+      await store.setBinary(shard.key, gzipSync(legacy), 'application/gzip');
+    }
+    boards['greenhouse:alpha'] = [1, 2];
+    await refreshJobIndex(store, mutableSource(boards), { ...opts, now: () => new Date(T2) });
+    const seen = Object.fromEntries((await allJobs(store)).map((j) => [j.jobId, j.firstSeenAt]));
+    expect(seen).toEqual({
+      'greenhouse:alpha:1': '2026-12-01T06:00:00.000Z',
+      'greenhouse:alpha:2': '2026-12-03T06:00:00.000Z',
+    });
+  });
+
+  it('writes an append-only daily rollup per board that generation cleanup never deletes', async () => {
+    const store = new MemoryIndexStore();
+    await seedSlugIndex(store, ['greenhouse:alpha', 'lever:beta', 'ashby:empty', 'workable:dead']);
+    const boards: Record<string, number[]> = { 'greenhouse:alpha': [0, 1, 2], 'lever:beta': [5], 'ashby:empty': [] };
+    const source = () => mutableSource(boards, ['workable:dead']);
+
+    await refreshJobIndex(store, source(), { ...opts, now: () => new Date(T1) });
+    const first = decodeRows<RollupRowLike>(await store.getBinary('rollup.20261201'));
+    // One row per board fetched successfully (empty boards included, 404s not).
+    expect(first.map((r) => `${r.provider}:${r.slug}`).sort()).toEqual(['ashby:empty', 'greenhouse:alpha', 'lever:beta']);
+    expect(first.find((r) => r.slug === 'alpha')).toEqual({
+      provider: 'greenhouse',
+      slug: 'alpha',
+      companyName: 'ALPHA',
+      domain: 'alpha.com',
+      openJobs: 3,
+      departments: { Engineering: 2, Sales: 1 },
+      newJobs: null,
+      previousOpenJobs: null,
+      fetchedAt: '2026-12-01T06:00:00.000Z',
+    });
+    expect(first.find((r) => r.slug === 'empty')).toMatchObject({ openJobs: 0, departments: {} });
+
+    boards['greenhouse:alpha'] = [1, 2, 3, 4];
+    await refreshJobIndex(store, source(), { ...opts, now: () => new Date(T2) });
+    await refreshJobIndex(store, source(), { ...opts, now: () => new Date(T3) });
+
+    const second = decodeRows<RollupRowLike>(await store.getBinary('rollup.20261203'));
+    expect(second.find((r) => r.slug === 'alpha')).toMatchObject({ openJobs: 4, newJobs: 2, previousOpenJobs: 3 });
+    expect(second.find((r) => r.slug === 'beta')).toMatchObject({ openJobs: 1, newJobs: 0, previousOpenJobs: 1 });
+    // Three generations later all three days are still there; the generation GC kept only 2 of jobs.
+    expect((await store.listKeys('rollup.')).sort()).toEqual(['rollup.20261201', 'rollup.20261203', 'rollup.20261205']);
+    expect((await readManifest(store))?.rollupKey).toBe('rollup.20261205');
+    expect(await store.listKeys('rollup-part.')).toEqual([]);
+  });
+
+  it('writes no rollup for aborted or trial refreshes and leaves no partial files behind', async () => {
+    const store = new MemoryIndexStore();
+    await seedSlugIndex(store, ['greenhouse:alpha', 'lever:a', 'lever:b']);
+    const report = await refreshJobIndex(store, okSource(1, [], ['a', 'b']), { ...opts, now: () => new Date(T1) });
+    expect(report.status).toBe('aborted');
+    const trial = await refreshJobIndex(store, okSource(1), { ...opts, sampleSize: 2, now: () => new Date(T2) });
+    expect(trial.status).toBe('trial');
+    expect(await store.listKeys('rollup')).toEqual([]);
+  });
+
+  it('keeps every rollup row across a platform migration (per-shard parts survive the restart)', async () => {
+    const store = new MemoryIndexStore();
+    await seedSlugIndex(store, Array.from({ length: 40 }, (_, i) => `greenhouse:g${i}`));
+    const runOpts = { shardCount: 4, concurrency: 1, providerIntervalMs: {} };
+    const setBinary = store.setBinary.bind(store);
+    let shardWrites = 0;
+    store.setBinary = async (key, value, ct) => {
+      if (key.startsWith('jobs.') && ++shardWrites === 3) throw new Error('migrated');
+      await setBinary(key, value, ct);
+    };
+    await expect(refreshJobIndex(store, okSource(1), { ...runOpts, now: () => new Date(T1) })).rejects.toThrow(/migrated/);
+    store.setBinary = setBinary;
+    await refreshJobIndex(store, okSource(1), { ...runOpts, now: () => new Date('2026-12-01T06:20:00Z') });
+    const rows = decodeRows<RollupRowLike>(await store.getBinary('rollup.20261201'));
+    expect(rows).toHaveLength(40);
+    expect(new Set(rows.map((r) => r.slug)).size).toBe(40);
   });
 });

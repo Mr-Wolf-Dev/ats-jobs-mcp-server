@@ -1,7 +1,7 @@
 {
   "actorOutputSchemaVersion": 1,
   "title": "ATS Jobs API: Greenhouse, Lever, Ashby, Workable ($4/1K jobs) Output",
-  "description": "Normalized job postings and hiring signals extracted from Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio and Teamtailor.",
+  "description": "Normalized job postings and company hiring records extracted from Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio and Teamtailor.",
   "type": "object",
   "properties": {
     "overview": {
@@ -9,6 +9,12 @@
       "title": "Jobs Overview",
       "description": "Table view of normalized ATS job postings.",
       "template": "{{links.apiDefaultDatasetUrl}}/items?view=overview"
+    },
+    "companies": {
+      "type": "string",
+      "title": "Companies Hiring Now",
+      "description": "Table view of company records (companies mode).",
+      "template": "{{links.apiDefaultDatasetUrl}}/items?view=companies"
     },
     "dataset": {
       "type": "string",
@@ -19,7 +25,7 @@
     "summary": {
       "type": "string",
       "title": "Company resolution summary",
-      "description": "Which ATS board each companyDomains entry resolved to (boards mode), or the index version, age and stale flag (search mode).",
+      "description": "Which ATS board each companyDomains entry resolved to (boards mode), or the index version, age, stale flag and the filters used (search and companies modes).",
       "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUMMARY"
     }
   }

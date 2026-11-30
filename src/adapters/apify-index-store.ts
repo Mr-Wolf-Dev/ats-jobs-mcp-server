@@ -72,6 +72,40 @@ class LocalIndexStore implements IndexStore {
   }
 }
 
+/**
+ * Wraps a store so that its errors never carry the store ID or reference: with "anyone with ID
+ * can read" access the ID is the only secret protecting the index, and apify-client error
+ * messages contain request URLs (`/key-value-stores/<ID>/records/...`) that would otherwise reach
+ * logs, the SUMMARY record, MCP responses or the run's failure message.
+ */
+export function redactingIndexStore(store: IndexStore, secrets: ReadonlyArray<string | undefined>): IndexStore {
+  const hidden = secrets.filter((s): s is string => typeof s === 'string' && s.length >= 4);
+  const redact = (err: unknown): Error => {
+    let message = err instanceof Error ? err.message : String(err);
+    for (const secret of hidden) message = message.split(secret).join('[index store]');
+    // Belt and braces: any store/dataset ID in an Apify API URL.
+    message = message.replace(/(key-value-stores|datasets)\/[^/\s?#'"]+/g, '$1/[index store]');
+    return new Error(message);
+  };
+  const guard =
+    <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      try {
+        return await fn(...args);
+      } catch (err) {
+        throw redact(err);
+      }
+    };
+  return {
+    getJson: guard((key: string) => store.getJson(key)),
+    setJson: guard((key: string, value: unknown) => store.setJson(key, value)),
+    getBinary: guard((key: string) => store.getBinary(key)),
+    setBinary: guard((key: string, value: Uint8Array, contentType: string) => store.setBinary(key, value, contentType)),
+    listKeys: guard((prefix: string) => store.listKeys(prefix)),
+    delete: guard((key: string) => store.delete(key)),
+  } as IndexStore;
+}
+
 /** Read-only view that reports an empty index (used when no store is configured). */
 const EMPTY_STORE: IndexStore = {
   getJson: async () => null,
@@ -100,13 +134,13 @@ const EMPTY_STORE: IndexStore = {
 export async function openApifyIndexStore(options: { writable?: boolean } = {}): Promise<IndexStore> {
   const ref = process.env.ATS_INDEX_STORE?.trim();
   if (!Actor.isAtHome()) {
-    return new LocalIndexStore(await Actor.openKeyValueStore(ref || DEFAULT_INDEX_STORE));
+    return redactingIndexStore(new LocalIndexStore(await Actor.openKeyValueStore(ref || DEFAULT_INDEX_STORE)), [ref]);
   }
   const client = Actor.newClient();
   if (ref) {
     const existing = await client.keyValueStore(ref).get().catch(() => undefined);
     if (existing) {
-      return new ApifyClientIndexStore(client.keyValueStore(existing.id));
+      return redactingIndexStore(new ApifyClientIndexStore(client.keyValueStore(existing.id)), [ref, existing.id]);
     }
     if (!options.writable) {
       // User runs have a LIMITED_PERMISSIONS token scoped to their own storages: read the
@@ -114,13 +148,13 @@ export async function openApifyIndexStore(options: { writable?: boolean } = {}):
       const anonymous = new ApifyClient({});
       const shared = await anonymous.keyValueStore(ref).get().catch(() => undefined);
       if (shared) {
-        return new ApifyClientIndexStore(anonymous.keyValueStore(shared.id));
+        return redactingIndexStore(new ApifyClientIndexStore(anonymous.keyValueStore(shared.id)), [ref, shared.id]);
       }
     }
   }
   if (options.writable) {
     const created = await client.keyValueStores().getOrCreate(ref || DEFAULT_INDEX_STORE);
-    return new ApifyClientIndexStore(client.keyValueStore(created.id));
+    return redactingIndexStore(new ApifyClientIndexStore(client.keyValueStore(created.id)), [ref, created.id]);
   }
   return EMPTY_STORE;
 }

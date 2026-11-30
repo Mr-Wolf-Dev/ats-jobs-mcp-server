@@ -107,7 +107,7 @@ export function parseBoardTarget(raw: string): BoardTarget {
   );
 }
 
-export const RunModeSchema = z.enum(['boards', 'search', 'refresh-index']);
+export const RunModeSchema = z.enum(['boards', 'search', 'companies', 'refresh-index']);
 export type RunMode = z.infer<typeof RunModeSchema>;
 
 /** Reads `mode` from raw input; absent means the v0 behaviour (`boards`). */

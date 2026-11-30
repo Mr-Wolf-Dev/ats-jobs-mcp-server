@@ -1,22 +1,24 @@
 {
   "title": "ATS Jobs API: Greenhouse, Lever, Ashby, Workable ($4/1K jobs) (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio, Teamtailor + MCP) Input",
-  "description": "Pick public company job boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio, Teamtailor) or just company websites to auto-detect their board, optionally filter by keyword, location, department, remote and publication date, and get one normalized dataset item per job. Or switch Mode to Search to query the shared index of all known boards without any slug.",
+  "description": "Pick public company job boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio, Teamtailor) or just company websites to auto-detect their board, optionally filter by keyword, location, department, remote and publication date, and get one normalized dataset item per job. Or switch Mode to Search to query the shared index of all known boards without any slug. Or pick Companies to get one record per company hiring now (open jobs by department and seniority, careers page).",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
     "mode": {
       "title": "Mode",
       "type": "string",
-      "description": "boards (default): fetch the listed boards and company domains live. search: query the shared index of all known boards (no slugs needed; refreshed on a schedule, each item carries indexUpdatedAt). refresh-index: owner only, rebuilds the shared index (rejected without the owner token).",
+      "description": "boards (default): fetch the listed boards and company domains live. search: query the shared index of all known boards (no slugs needed; refreshed about every 48 hours, each item carries indexUpdatedAt). companies: one record per company hiring now in the shared index (open jobs by department and seniority, jobs first seen in the last 7/30 days, careers page). refresh-index: owner only, rebuilds the shared index (rejected without the owner token).",
       "editor": "select",
       "enum": [
         "boards",
         "search",
+        "companies",
         "refresh-index"
       ],
       "enumTitles": [
         "Boards / company domains (live)",
         "Search all indexed boards",
+        "Companies hiring now (index)",
         "Refresh index (owner only)"
       ],
       "default": "boards",
@@ -50,7 +52,7 @@
     "keywords": {
       "title": "Keywords",
       "type": "array",
-      "description": "Filter jobs whose title or department (and description, when Include Full Description is on) contains any of these keywords. In search mode keywords match title, department and company name, and rank the results (title hits first).",
+      "description": "Filter jobs whose title or department (and description, when Include Full Description is on) contains any of these keywords. In search mode keywords match title, department and company name, and rank the results (title hits first). In companies mode only matching jobs are counted (e.g. companies hiring Account Executives).",
       "editor": "stringList",
       "default": [],
       "sectionCaption": "Filters"
@@ -58,14 +60,14 @@
     "locations": {
       "title": "Locations",
       "type": "array",
-      "description": "Filter jobs matching any of these location substrings (e.g. Remote, London, San Francisco).",
+      "description": "Filter jobs matching any of these location substrings (e.g. Remote, London, San Francisco). In companies mode only jobs in these locations are counted.",
       "editor": "stringList",
       "default": []
     },
     "departments": {
       "title": "Departments",
       "type": "array",
-      "description": "Filter jobs matching any of these department substrings (e.g. Engineering, Sales, AI).",
+      "description": "Filter jobs matching any of these department substrings (e.g. Engineering, Sales, AI). In companies mode only jobs in these departments are counted.",
       "editor": "stringList",
       "default": []
     },
@@ -77,9 +79,9 @@
       "default": []
     },
     "providers": {
-      "title": "ATS providers (search mode)",
+      "title": "ATS providers (search and companies modes)",
       "type": "array",
-      "description": "Search mode: only jobs from these ATS. Leave empty for all.",
+      "description": "Search and companies modes: only jobs/companies from these ATS. Leave empty for all.",
       "editor": "select",
       "items": {
         "type": "string",
@@ -131,7 +133,7 @@
     "remoteOnly": {
       "title": "Remote Only",
       "type": "boolean",
-      "description": "Only return jobs marked as remote-friendly.",
+      "description": "Only return jobs marked as remote-friendly (companies mode: only count remote-friendly jobs).",
       "default": false
     },
     "postedAfter": {
@@ -148,6 +150,28 @@
       "minimum": 1,
       "maximum": 365
     },
+    "minOpenJobs": {
+      "title": "Minimum open jobs (companies mode)",
+      "type": "integer",
+      "description": "Companies mode: only companies with at least this many matching open jobs (e.g. 50 for companies hiring at scale).",
+      "minimum": 1,
+      "default": 1
+    },
+    "sortBy": {
+      "title": "Sort companies by (companies mode)",
+      "type": "string",
+      "description": "Companies mode: openJobs = most matching open jobs first; recentOpenings = most jobs first seen by the index in the last 7, then 30 days (history starts with the December 2026 index update).",
+      "editor": "select",
+      "enum": [
+        "openJobs",
+        "recentOpenings"
+      ],
+      "enumTitles": [
+        "Open jobs",
+        "Recent openings"
+      ],
+      "default": "openJobs"
+    },
     "includeDescription": {
       "title": "Include Full Description",
       "type": "boolean",
@@ -158,7 +182,7 @@
     "maxItems": {
       "title": "Maximum Items",
       "type": "integer",
-      "description": "Maximum number of normalized jobs to return (1–2000).",
+      "description": "Maximum number of normalized jobs to return (1–2000); in companies mode, maximum number of companies.",
       "minimum": 1,
       "maximum": 2000,
       "prefill": 25,

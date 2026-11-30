@@ -1,6 +1,6 @@
 # ATS Jobs API: Greenhouse, Lever, Ashby, Workable ($4/1K jobs)
 
-> Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Personio & Teamtailor job boards in one normalized schema, by board slug or just the company domain, plus a Standby MCP server.
+> Find the companies hiring right now and every open job they publish, with strong EU coverage (Workable, Personio, Recruitee, Teamtailor) next to Greenhouse, Lever, Ashby and SmartRecruiters: one normalized schema, by company list, by company website, or across the whole index. Plus a Standby MCP server.
 
 [![Mr-Wolf-Dev/ats-jobs-mcp-server MCP server](https://glama.ai/mcp/servers/Mr-Wolf-Dev/ats-jobs-mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/Mr-Wolf-Dev/ats-jobs-mcp-server)
 
@@ -13,7 +13,8 @@ Designed for **Pay-Per-Event (PPE)** cost efficiency with **zero headless browse
 ## Why Use This Multi-ATS Scraper & MCP Server?
 
 - **8 ATS Platforms, 1 Unified Schema:** Query **Greenhouse**, **Lever**, **Ashby**, **SmartRecruiters**, **Workable**, **Recruitee**, **Personio**, and **Teamtailor** public job feeds in a single run — US startups and European scale-ups alike.
-- **Search all boards (`mode: "search"`):** Query one shared index of every board we know (built from Common Crawl, refreshed on a schedule) by keyword, company, location, ATS, workplace type and date, without knowing a single slug. Every item says how fresh the index is (`indexUpdatedAt`).
+- **Companies hiring now (`mode: "companies"`):** One record per company in the index: open jobs by department and seniority, jobs first seen in the last 7 and 30 days, remote share, top locations and the careers page. Filter by role, department, location or ATS, keep only companies with at least N open jobs.
+- **Search all boards (`mode: "search"`):** Query one shared index of every board we know (built from Common Crawl, refreshed about every 48 hours) by keyword, company, location, ATS, workplace type and date, without knowing a single slug. Every item says how fresh the index is (`indexUpdatedAt`).
 - **No slugs needed (`companyDomains`):** Pass `bunq.com` or `oatly.com`; the Actor finds the company's public ATS board (first from the index's verified domain map, then by guessing the slug), tells you which one it matched (`resolvedBoard`), and never charges for companies it cannot match.
 - **Zero Headless Browsers:** Pure HTTP/JSON/XML (`got-scraping`) — sub-second board fetches, 256 MB RAM, maximum PPE margin.
 - **Automatic Salary & Seniority Extraction:** Reads structured compensation (Ashby `summaryComponents`) and parses salary ranges from job text (Lever/Greenhouse), plus infers `seniority` (`intern` → `executive`) and `workplaceType` (`remote` / `hybrid` / `onsite`).
@@ -72,13 +73,78 @@ Don't know any company yet? Switch **Mode** to **Search** and query the shared i
 }
 ```
 
-- **What is in the index:** every public board on the 8 supported ATS that we found in Common Crawl (plus a few seeds), re-fetched on a schedule and stored as compact job records **without descriptions**. Coverage measured on 2026-11-30: **16,285 boards** discovered (Greenhouse 4,291 · Workable 3,675 · Lever 2,429 · Personio 2,415 · Ashby 1,100 · SmartRecruiters 903 · Recruitee 829 · Teamtailor 643), of which about **9,300 answered with open jobs** in one refresh, for roughly **400,000 open jobs** (Greenhouse ~143k, SmartRecruiters ~128k, Lever ~38k, Ashby ~32k, Workable ~18k, Personio ~17k, Recruitee ~15k, Teamtailor ~8k). The rest are boards that no longer exist (404), have no open jobs, disabled feeds or robots.txt rules.
+- **What is in the index:** every public board on the 8 supported ATS that we found in Common Crawl (plus a few seeds), re-fetched about every 48 hours and stored as compact job records **without descriptions**. Coverage from the index refresh of 2026-11-30: about **9,100 companies hiring** with roughly **392,000 open jobs** (Greenhouse ~143k · SmartRecruiters ~122k · Lever ~39k · Ashby ~32k · Workable ~18k · Recruitee ~14k · Personio ~14k · Teamtailor ~10k), out of 16,108 boards in the directory. The other boards no longer exist (404), have no open jobs, disabled feeds or robots.txt rules.
 - **Filters:** `keywords` (title, department, company name: title hits rank first), `companies`, `locations` (substring, e.g. a city or country), `departments`, `providers`, `workplaceTypes`, `remoteOnly`, `postedWithinDays` / `postedAfter`, `maxItems` (up to 2,000). Results are ranked by keyword relevance, then newest first.
-- **Freshness is explicit:** every item carries `indexUpdatedAt` (when its board was last fetched), and the run's `SUMMARY` record reports `indexVersion`, `indexAgeHours` and `stale`. If the index is older than **72 hours** the log and the summary say so; if it does not exist yet, the run says so and returns nothing. Jobs can close between two refreshes: use `boards` mode when you need live data for specific companies.
+- **Freshness is explicit:** the index is refreshed about every 48 hours and every item carries `indexUpdatedAt` (when its board was last fetched); the run's `SUMMARY` record reports `indexVersion`, `indexAgeHours` and `stale`. If the index is older than **72 hours** the log and the summary say so; if it does not exist yet or cannot be read right now, the run says so, returns nothing and charges nothing. Jobs can close between two refreshes: use `boards` mode when you need live data for specific companies.
 - **Descriptions on demand:** with `includeDescription: true` the Actor re-fetches live only the boards of the jobs it returns. A job that has closed since the last refresh comes back with `description: null`.
 - **Billing:** the same `job-extracted` event per returned job. Empty results, a missing index and filtered-out jobs are never charged.
 
+The `SUMMARY` record also lists the filters the run used (`filters`), never any account or user identifier.
+
 The index refresh itself (`mode: "refresh-index"`) runs on the owner's schedule and account: it is rejected without the owner's secret token, so a user run can never trigger (or pay for) a crawl.
+
+---
+
+## Companies Hiring Now (`mode: "companies"`)
+
+Building an outbound list? Switch **Mode** to **Companies** and get one record per company in the index instead of one per job:
+
+```json
+{
+  "mode": "companies",
+  "keywords": ["Account Executive", "Sales"],
+  "locations": ["Germany", "Remote"],
+  "minOpenJobs": 3,
+  "sortBy": "openJobs",
+  "maxItems": 50
+}
+```
+
+- **Filters:** `keywords` (job title, department, company name), `departments` and `locations` (substrings), `providers`, `remoteOnly` decide **which jobs count**; `minOpenJobs` keeps companies with at least that many matching jobs; `maxItems` (up to 2,000) caps the number of companies. Without filters every company with at least one open job qualifies.
+- **Sorting:** `sortBy: "openJobs"` (default, most matching open jobs first) or `"recentOpenings"` (most jobs first seen by the index in the last 7, then 30 days).
+- **Billing:** one `company-record` event per company returned. An empty result, a missing or unavailable index are never charged.
+
+Example record:
+
+```json
+{
+  "recordType": "company",
+  "companyName": "Datadog",
+  "provider": "greenhouse",
+  "companySlug": "datadog",
+  "board": "greenhouse:datadog",
+  "careersUrl": "https://job-boards.greenhouse.io/datadog",
+  "companyDomain": "datadoghq.com",
+  "openJobs": 42,
+  "totalOpenJobs": 418,
+  "jobsByDepartment": { "Enterprise Sales": 17, "Sales Engineering": 11, "Customer Success": 9, "Unspecified": 5 },
+  "jobsBySeniority": { "entry": 2, "mid": 1, "senior": 14, "leadership": 6, "unknown": 19 },
+  "jobsFirstSeenLast7Days": 5,
+  "jobsFirstSeenLast30Days": 12,
+  "remoteJobs": 8,
+  "remoteShare": 0.19,
+  "topLocations": [{ "location": "Paris, France", "jobs": 9 }, { "location": "Germany, Remote", "jobs": 6 }],
+  "indexUpdatedAt": "2026-12-03T05:17:00.000Z"
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `recordType` | string | Always `company` (job items have no `recordType`). |
+| `companyName`, `provider`, `companySlug` | string | Company and its ATS board. |
+| `board` | string | `provider:slug`, ready to pass in `boards` for the full live job list. |
+| `careersUrl` | string | Public careers page of the board. |
+| `companyDomain` | string | The company's own domain, only when the index learned it from job URLs. |
+| `openJobs` | integer | Open jobs matching your filters (all open jobs without filters). |
+| `totalOpenJobs` | integer | All open jobs of the board in the index. |
+| `jobsByDepartment` | object | Matching jobs per department (top 25, the rest under `(other departments)`; no department = `Unspecified`). |
+| `jobsBySeniority` | object | Matching jobs per seniority band, from the job titles: `entry` (intern, junior), `mid`, `senior` (senior, staff), `leadership` (lead, manager, head of, director, VP, C-level), `unknown` (no level in the title, the most common case). |
+| `jobsFirstSeenLast7Days`, `jobsFirstSeenLast30Days` | integer \| null | Matching jobs whose ID the index saw for the first time in the last 7 / 30 days. Based on the index's own first-seen date, not on the ATS publication date (Greenhouse moves that date on every edit). `null` until the board has history. |
+| `remoteJobs`, `remoteShare` | integer, number | Matching remote-friendly jobs and their share (0-1). |
+| `topLocations` | array | Up to 5 most frequent locations of the matching jobs. |
+| `indexUpdatedAt` | string | When the board was last fetched into the index. |
+
+The **Companies Hiring Now** table view in the Console shows the main columns.
 
 ---
 
@@ -139,7 +205,17 @@ You can mix `boards` and `companyDomains`; `maxItems` and de-duplication apply a
 }
 ```
 
-### 4. Auto-Detect the ATS from Company Websites
+### 4. Companies With 50+ Open Jobs in Germany
+```json
+{
+  "mode": "companies",
+  "locations": ["Germany", "Berlin", "Munich", "Hamburg"],
+  "minOpenJobs": 50,
+  "maxItems": 100
+}
+```
+
+### 5. Auto-Detect the ATS from Company Websites
 ```json
 {
   "companyDomains": ["huggingface.co", "bunq.com", "oatly.com", "channable.com"],
@@ -164,6 +240,7 @@ https://mr-wolf-1--ats-jobs-mcp-server.apify.actor/mcp
 - `get_company_jobs(board, remoteOnly, includeDescription, maxItems)`
 - `detect_hiring_signals(boards, companyDomains, keywords, postedAfter)`
 - `search_jobs_index(keywords, companies, locations, departments, providers, workplaceTypes, remoteOnly, postedWithinDays, includeDescription, limit)` — searches the shared index of all known boards; `limit` 1-25 (default 10), no descriptions unless asked; the response includes the index version, age and `stale` flag. Charged one `mcp-query`; nothing when the index is missing.
+- `search_hiring_companies(keywords, departments, locations, providers, remoteOnly, minOpenJobs, sortBy, limit)` — companies hiring now from the shared index, one record per company (same fields as `mode: "companies"`); `limit` 1-25 (default 10). Charged one `mcp-query`; nothing when the index is missing.
 
 See [`docs/integrations/mcp-clients.md`](./docs/integrations/mcp-clients.md) for client configuration snippets.
 
@@ -238,8 +315,10 @@ Pay-Per-Event (PPE): you pay only for what the Actor delivers. Prices in USD, as
 | Event | When it is charged | Free plan | Bronze | Silver | Gold / Platinum / Diamond |
 | --- | --- | --- | --- | --- | --- |
 | `job-extracted` | Once per normalized job pushed to the dataset (batch mode, `boards` and `search`) | $0.004 | $0.0036 | $0.0032 | $0.0028 |
+| `company-record` | Once per company record pushed to the dataset (`mode: "companies"`) | $0.01 | $0.009 | $0.008 | $0.007 |
 | `mcp-query` | Once per MCP tool call in Standby mode | $0.005 | $0.0045 | $0.004 | $0.0035 |
 | `apify-actor-start` | Once per run, per GB of memory (minimum 1) | $0.00005 | $0.00005 | $0.00005 | $0.00005 |
+
 
 Higher Apify subscription tiers get the Store discounts shown above automatically. Example: a batch run returning 100 jobs on the free plan costs about 100 x $0.004 + $0.00005 = **$0.40**. Boards that fail, companies from `companyDomains` that cannot be matched, and jobs removed by your filters are never charged.
 
@@ -248,7 +327,9 @@ Higher Apify subscription tiers get the Store discounts shown above automaticall
 ## Limitations
 
 - **The search index covers only boards Common Crawl has seen.** The directory comes from Common Crawl, so a board appears only if Common Crawl crawled one of its pages; Lever blocks Common Crawl's crawler in recent crawls, so Lever boards come from a mid-2025 crawl and some no longer exist. Workable limits how many boards one IP can read per hour: per refresh only part of the ~3,700 Workable boards is re-read, and boards not re-read keep their previous jobs for at most 72 hours (their `indexUpdatedAt` shows when they were really fetched). Companies whose board was never crawled are not in `search` results (use `boards` or `companyDomains` for them). Board slugs from older crawls that now return 404 drop out after three consecutive refreshes.
-- **Search results are as fresh as the last refresh** (target: twice a day). Every item carries `indexUpdatedAt`; past 72 hours the run flags the index as stale. Search keywords match title, department and company name only (the index stores no descriptions).
+- **Search and company results are as fresh as the last refresh**: the index is refreshed about every 48 hours, and each result carries `indexUpdatedAt`; past 72 hours the run flags the index as stale. Keywords match title, department and company name only (the index stores no descriptions).
+- **Job history starts in December 2026.** `jobsFirstSeenLast7Days` / `jobsFirstSeenLast30Days` count jobs by the date the index first saw them; jobs already open before history began are dated to the first refresh that recorded them, so during the first month these counts overstate how new the jobs are. A refresh that cannot reach a board keeps its previous jobs for up to 72 hours.
+- **Companies mode counts one ATS board as one company.** A company with two boards (e.g. a Greenhouse board per region) appears twice; `companyName` is what the ATS publishes. Seniority comes from words in the job title, so `unknown` is common.
 - **`companyDomains` uses the index domain map first, then guesses the slug from the domain name.** The domain map knows a company only when its job URLs point to its own site (Greenhouse custom career pages, Recruitee and Teamtailor career domains); for the rest the Actor guesses. It misses companies whose board slug differs from the domain (`acme-inc` on `acme.io`), boards that live only on a custom career domain, and ATS outside the list. A guess can also match a **namesake**: the first board in the fixed order with that slug wins (e.g. `lunar.app` matches an Ashby board called `lunar`, while Lunar the bank uses Teamtailor). Check `domainMatch` in the `SUMMARY` record; when it is `false`, pass the exact board in `boards` instead.
 - **Not supported: Workday, Taleo, iCIMS, LinkedIn, Indeed.** Workday career sites answer Apify datacenter IPs with a Cloudflare challenge (HTTP 429) and Workday's site terms forbid scrapers, and tenant/site names cannot be derived from a domain.
 - **robots.txt is honoured per tenant** for Workable, Recruitee, Personio and Teamtailor: a career site that disallows its feed (for example `polestar.teamtailor.com`) is skipped and reported, not fetched.
@@ -283,6 +364,12 @@ Pass your target accounts in `boards` (e.g. `["greenhouse:stripe", "ashby:openai
 
 **Does it extract salaries and remote status automatically?**
 Yes. It reads structured compensation from Ashby (`summaryComponents`), Recruitee and Personio, parses salary ranges from Lever and Greenhouse job descriptions, normalizes `workplaceType` (`remote`, `hybrid`, `onsite`), and infers `seniority` (`intern` to `executive`).
+
+**How do I get a list of companies that are hiring, not individual jobs?**
+Use `mode: "companies"` (or the `search_hiring_companies` MCP tool). You get one record per company with its open jobs by department and seniority, jobs first seen in the last 7 and 30 days and the careers page; add `minOpenJobs` (e.g. 50) and `locations` to target companies hiring at scale in a region, and pass a record's `board` back in `boards` to get the full job list.
+
+**How fresh is the shared index?**
+It is refreshed about every 48 hours. Every job and company record carries `indexUpdatedAt`, and the `SUMMARY` record flags an index older than 72 hours as stale. For live data on specific companies use `boards` or `companyDomains`.
 
 **Can I use this with n8n, Make, or AI Agents (MCP)?**
 Yes. Use batch mode via the Apify API / n8n / Make blueprints, or connect any Streamable HTTP MCP client to `https://mr-wolf-1--ats-jobs-mcp-server.apify.actor/mcp`.

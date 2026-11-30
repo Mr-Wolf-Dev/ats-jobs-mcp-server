@@ -1,11 +1,13 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
-import { createGunzip, createGzip, type Gzip } from 'node:zlib';
+import { createGunzip, createGzip, gzipSync, type Gzip } from 'node:zlib';
+import { buildRollupRow, previousFirstSeen, type RollupRow } from '../domain/hiring-history.js';
 import {
   CARRY_MAX_AGE_HOURS,
   DEFAULT_SHARD_COUNT,
   learnBoardDomain,
+  INDEX_SCHEMA_VERSION,
   sampleBoards,
   shardOf,
   toIndexedJob,
@@ -22,10 +24,13 @@ import { HttpStatusError } from '../shared/http-client.js';
 import {
   DOMAINS_PREFIX,
   KEYS,
+  ROLLUP_PART_PREFIX,
   SHARD_PREFIX,
   domainsKey,
   readManifest,
   readSlugIndex,
+  rollupKey,
+  rollupPartKey,
   shardKey,
   versionOfKey,
 } from './index-layout.js';
@@ -110,6 +115,8 @@ class ShardWriter {
   remaining = 0;
   /** Lowercased keys of boards in this shard that failed transiently (carry-over candidates). */
   readonly carry = new Set<string>();
+  /** Daily rollup rows of the boards fetched into this shard. */
+  readonly rollup: RollupRow[] = [];
 
   constructor() {
     this.gzip.on('data', (chunk: Buffer) => this.chunks.push(chunk));
@@ -183,6 +190,26 @@ interface RefreshState {
   totals: ShardAccount;
 }
 
+/**
+ * What the previous generation stored in one shard. A board always hashes to the same shard
+ * (same shardCount), so the previous jobs of every board of shard N are in previous shard N:
+ * first-seen times are carried shard by shard and never need all 400k ids in memory.
+ */
+interface PreviousShard {
+  bytes: Buffer | null;
+  /** Job id -> first-seen time. */
+  firstSeen: Map<string, string>;
+  /** Lowercased board key -> jobs stored for it. */
+  boardJobs: Map<string, number>;
+}
+
+async function* ndjsonLines(bytes: Buffer): AsyncIterable<string> {
+  const lines = createInterface({ input: Readable.from([bytes]).pipe(createGunzip()), crlfDelay: Infinity });
+  for await (const line of lines) {
+    if (line) yield line;
+  }
+}
+
 /** A checkpoint older than this is ignored (the next run starts a fresh generation). */
 const RESUME_MAX_AGE_MS = 6 * 3_600_000;
 
@@ -246,7 +273,11 @@ export async function refreshJobIndex(
     throw new Error('No SLUG_INDEX in the index store: run refresh-index with discoverSlugs first.');
   }
   const baseHealth = (await store.getJson<Record<string, number>>(KEYS.boardHealth)) ?? {};
-  const previous = await readManifest(store);
+  // A live manifest this build cannot read (newer major) is not used for carry-over.
+  const previous = await readManifest(store).catch((err: unknown) => {
+    log(`refresh: previous MANIFEST ignored (${err instanceof Error ? err.message : String(err)})`);
+    return null;
+  });
   const carrySource = previous && previous.shardCount === shardCount ? previous : null;
 
   // Resume an interrupted generation (platform migration) when its checkpoint is recent.
@@ -318,26 +349,48 @@ export async function refreshJobIndex(
     return checkpointChain;
   };
 
+  /** Previous generation's records of one shard, loaded once per shard and dropped when it is written. */
+  const previousShards = new Map<number, Promise<PreviousShard | null>>();
+  const loadPreviousShard = (shard: number): Promise<PreviousShard | null> => {
+    let pending = previousShards.get(shard);
+    if (!pending) {
+      pending = (async () => {
+        if (!carrySource) return null;
+        const prevKey = carrySource.shards.find((s) => s.key === shardKey(carrySource.version, shard))?.key;
+        const raw = prevKey ? await store.getBinary(prevKey) : null;
+        const bytes = raw ? Buffer.from(raw) : null;
+        const firstSeen = new Map<string, string>();
+        const boardJobs = new Map<string, number>();
+        if (bytes) {
+          for await (const line of ndjsonLines(bytes)) {
+            const job = JSON.parse(line) as IndexedJob;
+            firstSeen.set(job.jobId, previousFirstSeen(job, carrySource.createdAt));
+            const board = `${job.provider}:${job.companySlug}`.toLowerCase();
+            boardJobs.set(board, (boardJobs.get(board) ?? 0) + 1);
+          }
+        }
+        return { bytes, firstSeen, boardJobs };
+      })();
+      previousShards.set(shard, pending);
+    }
+    return pending;
+  };
+
   /** Copies the previous generation's records of transiently failed boards (<= 72 h old). */
   const carryOver = async (shard: number, writer: ShardWriter, account: ShardAccount): Promise<void> => {
     if (!carrySource || writer.carry.size === 0) return;
-    const prevKey = carrySource.shards.find((s) => s.key === shardKey(carrySource.version, shard))?.key;
-    const bytes = prevKey ? await store.getBinary(prevKey) : null;
+    const bytes = (await loadPreviousShard(shard))?.bytes;
     if (!bytes) return;
     const minFetched = new Date(started.getTime() - CARRY_MAX_AGE_HOURS * 3_600_000).toISOString();
     const carriedHere = new Set<string>();
-    const lines = createInterface({
-      input: Readable.from([Buffer.from(bytes)]).pipe(createGunzip()),
-      crlfDelay: Infinity,
-    });
-    for await (const line of lines) {
-      if (!line) continue;
+    for await (const line of ndjsonLines(bytes)) {
       const job = JSON.parse(line) as IndexedJob;
       const boardKey = `${job.provider}:${job.companySlug}`.toLowerCase();
       if (!writer.carry.has(boardKey)) continue;
       const fetchedAt = job.fetchedAt ?? carrySource.createdAt;
       if (fetchedAt < minFetched) continue;
-      writer.write(`${JSON.stringify({ ...job, fetchedAt })}\n`);
+      const firstSeenAt = previousFirstSeen(job, carrySource.createdAt);
+      writer.write(`${JSON.stringify({ ...job, fetchedAt, firstSeenAt })}\n`);
       account.carriedJobs += 1;
       account.jobs += 1;
       if (!carriedHere.has(boardKey)) {
@@ -354,6 +407,12 @@ export async function refreshJobIndex(
     const bytes = await writer.finish();
     const key = shardKey(version, shard);
     await store.setBinary(key, bytes, 'application/gzip');
+    if (!isTrial && writer.rollup.length > 0) {
+      // Persisted with the shard, so a run resumed after a migration keeps these rows.
+      const rows = writer.rollup.map((row) => `${JSON.stringify(row)}\n`).join('');
+      await store.setBinary(rollupPartKey(version, shard), gzipSync(rows), 'application/gzip');
+    }
+    previousShards.delete(shard);
     shardInfo.push({ key, jobs: writer.jobs, bytes: bytes.length });
     mergeAccount(totals, account);
     completed.add(shard);
@@ -427,8 +486,10 @@ export async function refreshJobIndex(
         boardTimeoutMs,
         key,
       );
+      const previousShard = await loadPreviousShard(task.shard);
       for (const job of jobs) {
-        writer?.write(`${JSON.stringify(toIndexedJob(job, fetchedAt))}\n`);
+        const firstSeenAt = previousShard?.firstSeen.get(job.jobId) ?? fetchedAt;
+        writer?.write(`${JSON.stringify(toIndexedJob(job, fetchedAt, firstSeenAt))}\n`);
       }
       strikes.set(entry.provider, 0);
       if (jobs.length === 0) {
@@ -439,6 +500,21 @@ export async function refreshJobIndex(
         account.health.push([key, null]);
         const domain = learnBoardDomain(jobs);
         if (domain) account.domains.push([domain, { board: key, jobs: jobs.length }]);
+      }
+      if (!isTrial) {
+        writer?.rollup.push(
+          buildRollupRow({
+            provider: entry.provider,
+            slug: entry.slug,
+            companyName: jobs[0]?.companyName ?? entry.slug,
+            domain: entry.domain ?? (jobs.length > 0 ? learnBoardDomain(jobs) : null),
+            jobs,
+            previous: previousShard
+              ? { jobIds: previousShard.firstSeen, boardJobs: previousShard.boardJobs.get(key.toLowerCase()) ?? 0 }
+              : null,
+            fetchedAt,
+          }),
+        );
       }
       account.ok += 1;
       account.jobs += jobs.length;
@@ -552,6 +628,7 @@ export async function refreshJobIndex(
   const domainMap = Object.fromEntries([...domains].map(([domain, v]) => [domain, v.board]));
   const manifest: IndexManifest = {
     schema: 1,
+    schemaVersion: INDEX_SCHEMA_VERSION,
     version,
     createdAt: started.toISOString(),
     durationMs: Date.now() - t0,
@@ -580,7 +657,10 @@ export async function refreshJobIndex(
   const reachable = allTasks.length - totals.gone;
   const ratio = reachable > 0 ? totals.ok / reachable : 0;
   if (ratio < minSuccessRatio) {
-    for (const key of [...(await store.listKeys(`${SHARD_PREFIX}${version}`))]) {
+    for (const key of [
+      ...(await store.listKeys(`${SHARD_PREFIX}${version}`)),
+      ...(await store.listKeys(ROLLUP_PART_PREFIX)),
+    ]) {
       await store.delete(key);
     }
     const reason = `success ratio ${ratio.toFixed(2)} below ${minSuccessRatio} (${totals.failed - totals.gone} boards failed without 404): previous index kept`;
@@ -601,6 +681,21 @@ export async function refreshJobIndex(
   }
 
   await store.setJson(manifest.domainsKey, domainMap);
+
+  // Daily rollup: the per-shard parts in shard order (concatenated gzip members are one valid
+  // gzip stream), then the parts are dropped, including leftovers of abandoned runs.
+  const partKeys = (await store.listKeys(`${ROLLUP_PART_PREFIX}${version}.`)).sort();
+  const parts: Buffer[] = [];
+  for (const key of partKeys) {
+    const part = await store.getBinary(key);
+    if (part) parts.push(Buffer.from(part));
+  }
+  manifest.rollupKey = rollupKey(started);
+  await store.setBinary(manifest.rollupKey, parts.length > 0 ? Buffer.concat(parts) : gzipSync(''), 'application/gzip');
+  for (const key of await store.listKeys(ROLLUP_PART_PREFIX)) {
+    await store.delete(key);
+  }
+
   const live = await store.getJson<IndexManifest>(KEYS.manifest);
   if (live) {
     await store.setJson(KEYS.manifestPrevious, live);

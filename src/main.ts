@@ -24,6 +24,7 @@ export async function main(): Promise<void> {
       yield* (await lazyIndex.get()).readShard(key);
     },
     lookupDomain: async (domain: string) => (await lazyIndex.get()).lookupDomain(domain),
+    readDomainMap: async () => (await lazyIndex.get()).readDomainMap(),
   };
 
   await runDualModeActor({

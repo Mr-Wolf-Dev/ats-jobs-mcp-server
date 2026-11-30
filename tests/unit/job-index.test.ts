@@ -4,6 +4,7 @@ import {
   INDEX_STALE_AFTER_HOURS,
   TopK,
   compareRanked,
+  describeFilters,
   indexAgeHours,
   learnBoardDomain,
   matchesSearch,
@@ -193,5 +194,29 @@ describe('sampleBoards', () => {
     expect(sampleBoards(boards, 10)).toEqual(a);
     expect(a.map((b) => b.slug)).not.toEqual(boards.slice(0, 10).map((b) => b.slug));
     expect(sampleBoards(boards, 500)).toHaveLength(100);
+  });
+});
+
+describe('describeFilters', () => {
+  it('keeps only the filters a run actually used, without any user identifier', () => {
+    expect(describeFilters({ keywords: ['rust'], locations: [], remoteOnly: false, maxItems: 10, token: 'x' })).toEqual({
+      keywords: ['rust'],
+      maxItems: 10,
+    });
+    expect(describeFilters({ remoteOnly: true, providers: ['lever'], postedWithinDays: 7 })).toEqual({
+      remoteOnly: true,
+      providers: ['lever'],
+      postedWithinDays: 7,
+    });
+  });
+
+  it('caps list length and string size so a pasted list cannot bloat the SUMMARY', () => {
+    const filters = describeFilters({
+      keywords: Array.from({ length: 50 }, (_, i) => `kw${i}`),
+      companies: ['x'.repeat(500)],
+    });
+    expect(filters.keywords).toHaveLength(20);
+    expect(filters.keywordsTotal).toBe(50);
+    expect((filters.companies as string[])[0]).toHaveLength(80);
   });
 });
